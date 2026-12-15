@@ -53,11 +53,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: MyDashConfigEntry) -> bo
         if enabled == remote_enabled:
             return
         remote_enabled = enabled
-        await configure_remote(hass, changed, connection)
+        await configure_remote_from_options(hass, changed, connection)
+
+    async def remote_disabled() -> None:
+        nonlocal remote_enabled
+        remote_enabled = False
+        # Reflect a cloud stop in options so the next local toggle is an explicit enable.
+        hass.config_entries.async_update_entry(entry, options={**entry.options, const.CONF_REMOTE_ACCESS: False})
 
     connection = PlatformConnection(async_get_clientsession(hass), f"{const.PLATFORM_URL}/integration/connect",
                                     entry.data[const.CONF_TOKEN], handle, token_refused, identity=identity,
-                                    on_connected=alexa_config.async_connected)
+                                    on_connected=alexa_config.async_connected, on_remote_disabled=remote_disabled)
     remote_enabled = entry.options.get(const.CONF_REMOTE_ACCESS, False)
     await configure_remote(hass, entry, connection)
     alexa_config._publish_endpoints = connection.set_alexa_endpoints
@@ -92,24 +98,30 @@ async def async_remove_entry(hass: HomeAssistant, entry: MyDashConfigEntry) -> N
 
 async def configure_remote(hass, entry, connection):
     async with connection.remote_lock:
-        await _configure_remote(hass, entry, connection)
+        await _configure_remote(hass, entry, connection.set_remote)
 
 
-async def _configure_remote(hass, entry, connection):
+async def configure_remote_from_options(hass, entry, connection):
+    async with connection.remote_lock:
+        # One explicit announcement avoids racing a rejected reconnect-style announcement.
+        await _configure_remote(hass, entry, connection.enable_remote)
+
+
+async def _configure_remote(hass, entry, set_remote):
     issue_id = f"remote_access_{entry.entry_id}"
     if not entry.options.get(const.CONF_REMOTE_ACCESS, False):
-        await connection.set_remote(None)
+        await set_remote(None)
         ir.async_delete_issue(hass, const.DOMAIN, issue_id)
         return
     try:
         policy = await asyncio.wait_for(create_policy(hass), 10)
         if not entry.options.get(const.CONF_REMOTE_ACCESS, False):
-            await connection.set_remote(None)
+            await set_remote(None)
             ir.async_delete_issue(hass, const.DOMAIN, issue_id)
             return
-        await connection.set_remote(RemoteRelay(policy))
+        await set_remote(RemoteRelay(policy))
     except Exception as error:
-        await connection.set_remote(None)
+        await set_remote(None)
         logging.getLogger(__name__).warning("Remote access unavailable: %s", type(error).__name__)
         translation_key = "local_server_unresolved" if isinstance(error, UnsafeRemoteAccess) and str(error) == "local_server_unresolved" else "unsafe_remote_access"
         ir.async_create_issue(hass, const.DOMAIN, issue_id, is_fixable=False,

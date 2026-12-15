@@ -34,12 +34,13 @@ class PlatformConnection:
     """Keeps the socket open, reconnecting with backoff, until stopped or the token is refused."""
 
     def __init__(self, session: aiohttp.ClientSession, url: str, token: str, handle: DirectiveHandler,
-                 on_token_refused: Callable[[], None], *, instance_id: str = "", identity: HomeIdentity | None = None, on_connected: Callable[[], None] | None = None) -> None:
+                 on_token_refused: Callable[[], None], *, instance_id: str = "", identity: HomeIdentity | None = None, on_connected: Callable[[], None] | None = None, on_remote_disabled: Callable[[], Awaitable[None]] | None = None) -> None:
         self._session = session
         self._url = url
         self._token = token
         self._identity = identity
         self._on_connected = on_connected
+        self._on_remote_disabled = on_remote_disabled
         self._alexa_exposed_endpoints: list[str] | None = None
         self._alexa_endpoints: list[str] | None = None
         self._published_alexa_snapshot: dict | None = None
@@ -54,6 +55,7 @@ class PlatformConnection:
         self._remote_frames: dict[str, deque] = {}
         self._remote_bytes: dict[str, int] = {}
         self._remote: RemoteRelay | None = None
+        self._pending_explicit_remote = False
         self.remote_lock = asyncio.Lock()
         self._uplinks = {}
 
@@ -84,6 +86,15 @@ class PlatformConnection:
         return frame
 
     async def set_remote(self, remote: RemoteRelay | None) -> None:
+        await self._replace_remote(remote, {"type": "remote_status", "enabled": remote is not None})
+
+    async def enable_remote(self, remote: RemoteRelay | None) -> None:
+        """Only an options action may override the platform's persistent stop."""
+        if remote is not None and not self._stopped:
+            self._pending_explicit_remote = True
+        await self._replace_remote(remote, {"type": "remote_status", "enabled": remote is not None})
+
+    async def _replace_remote(self, remote: RemoteRelay | None, status: dict | None) -> None:
         if self._stopped and remote is not None:
             await remote.close()
             return
@@ -91,12 +102,27 @@ class PlatformConnection:
         self._remote = remote
         if previous is not None:
             await previous.close()
-        if self._socket is None:
+        if self._socket is None or status is None:
             return
         try:
-            await self._send(self._socket, {"type": "remote_status", "enabled": remote is not None})
+            await self._publish_remote_status(self._socket)
         except Exception as error:
             _LOGGER.debug("Remote status failed: %s", type(error).__name__)
+
+    async def _publish_remote_status(self, socket) -> None:
+        status = {"type": "remote_status", "enabled": self._remote is not None}
+        if self._pending_explicit_remote and self._remote is not None:
+            status["explicit"] = True
+        await self._send(socket, status)
+        # A failed transport must retain the local options action for the next connection.
+        self._pending_explicit_remote = False
+
+    async def _remote_disabled(self) -> None:
+        async with self.remote_lock:
+            # The platform already knows its stop; echoing status would create a notification loop.
+            await self._replace_remote(None, None)
+            if self._on_remote_disabled is not None:
+                await self._on_remote_disabled()
 
     async def run(self) -> None:
         """Connect, serve, and reconnect after any drop; returns when stopped or the token is refused."""
@@ -184,6 +210,9 @@ class PlatformConnection:
                 except ValueError:
                     continue
                 if not isinstance(envelope, dict):
+                    continue
+                if envelope.get("type") == "remote_disabled":
+                    await self._remote_disabled()
                     continue
                 if envelope.get("type") == "alexa_endpoints_ready":
                     self._alexa_snapshot_ready(envelope)
@@ -301,7 +330,8 @@ class PlatformConnection:
         async def send(frame):
             await self._send(socket, frame)
         if envelope.get("type") == "publish_remote_status":
-            await send({"type": "remote_status", "enabled": self._remote is not None})
+            async with self.remote_lock:
+                await self._publish_remote_status(socket)
             return
         if envelope.get("type") == "remote_overflow":
             await self._reject_remote(envelope, send)
