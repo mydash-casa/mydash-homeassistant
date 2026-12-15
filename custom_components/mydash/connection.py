@@ -34,13 +34,14 @@ class PlatformConnection:
     """Keeps the socket open, reconnecting with backoff, until stopped or the token is refused."""
 
     def __init__(self, session: aiohttp.ClientSession, url: str, token: str, handle: DirectiveHandler,
-                 on_token_refused: Callable[[], None], *, instance_id: str = "", identity: HomeIdentity | None = None, on_connected: Callable[[], None] | None = None, on_remote_disabled: Callable[[], Awaitable[None]] | None = None) -> None:
+                 on_token_refused: Callable[[], None], *, instance_id: str = "", identity: HomeIdentity | None = None, on_connected: Callable[[], None] | None = None, on_remote_disabled: Callable[[], Awaitable[None]] | None = None, on_remote_enable: Callable[[], Awaitable[None]] | None = None) -> None:
         self._session = session
         self._url = url
         self._token = token
         self._identity = identity
         self._on_connected = on_connected
         self._on_remote_disabled = on_remote_disabled
+        self._on_remote_enable = on_remote_enable
         self._alexa_exposed_endpoints: list[str] | None = None
         self._alexa_endpoints: list[str] | None = None
         self._published_alexa_snapshot: dict | None = None
@@ -51,11 +52,13 @@ class PlatformConnection:
         self._socket: aiohttp.ClientWebSocketResponse | None = None
         self._stopped = False
         self._tasks: set[asyncio.Task] = set()
+        self._remote_control_tail: asyncio.Task | None = None
         self._remote_tasks: dict[str, asyncio.Task] = {}
         self._remote_frames: dict[str, deque] = {}
         self._remote_bytes: dict[str, int] = {}
         self._remote: RemoteRelay | None = None
         self._pending_explicit_remote = False
+        self._pending_explicit_source = "options"
         self.remote_lock = asyncio.Lock()
         self._uplinks = {}
 
@@ -88,10 +91,11 @@ class PlatformConnection:
     async def set_remote(self, remote: RemoteRelay | None) -> None:
         await self._replace_remote(remote, {"type": "remote_status", "enabled": remote is not None})
 
-    async def enable_remote(self, remote: RemoteRelay | None) -> None:
-        """Only an options action may override the platform's persistent stop."""
+    async def enable_remote(self, remote: RemoteRelay | None, *, source: str = "options") -> None:
+        """Publish an explicit owner action from options or the dashboard."""
         if remote is not None and not self._stopped:
             self._pending_explicit_remote = True
+            self._pending_explicit_source = source
         await self._replace_remote(remote, {"type": "remote_status", "enabled": remote is not None})
 
     async def _replace_remote(self, remote: RemoteRelay | None, status: dict | None) -> None:
@@ -110,12 +114,34 @@ class PlatformConnection:
             _LOGGER.debug("Remote status failed: %s", type(error).__name__)
 
     async def _publish_remote_status(self, socket) -> None:
-        status = {"type": "remote_status", "enabled": self._remote is not None}
+        status = {"type": "remote_status", "enabled": self._remote is not None, "capabilities": ["remote_enable"]}
         if self._pending_explicit_remote and self._remote is not None:
             status["explicit"] = True
+        if self._pending_explicit_remote and self._pending_explicit_source == "dashboard" and self._remote is not None:
+            status["source"] = "dashboard"
         await self._send(socket, status)
         # A failed transport must retain the local options action for the next connection.
         self._pending_explicit_remote = False
+
+    async def _remote_enable(self) -> None:
+        if self._stopped or self._remote is not None or self._on_remote_enable is None:
+            return
+        await self._on_remote_enable()
+
+    def _queue_remote_control(self, control: Callable[[], Awaitable[None]]) -> None:
+        # Slow policy discovery must not hold up Alexa, but later stops must still win.
+        task = asyncio.create_task(self._run_remote_control(self._remote_control_tail, control))
+        self._remote_control_tail = task
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def _run_remote_control(self, previous: asyncio.Task | None, control: Callable[[], Awaitable[None]]) -> None:
+        if previous is not None:
+            await previous
+        try:
+            await control()
+        except Exception as error:
+            _LOGGER.warning("Remote control failed: %s", type(error).__name__)
 
     async def _remote_disabled(self) -> None:
         async with self.remote_lock:
@@ -132,6 +158,7 @@ class PlatformConnection:
                 await self._serve_once()
                 delay = FIRST_RETRY_SECONDS
             except TokenRefused:
+                self._stopped = True
                 self._on_token_refused()
                 return
             except Exception as error:
@@ -159,6 +186,7 @@ class PlatformConnection:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         self._tasks.difference_update(tasks)
+        self._remote_control_tail = None
 
     async def _cancel_remote_tasks(self):
         tasks = list(self._remote_tasks.values())
@@ -211,8 +239,13 @@ class PlatformConnection:
                     continue
                 if not isinstance(envelope, dict):
                     continue
+                if envelope.get("type") == "remote_enable":
+                    self._queue_remote_control(self._remote_enable)
+                    await asyncio.sleep(0)
+                    continue
                 if envelope.get("type") == "remote_disabled":
-                    await self._remote_disabled()
+                    self._queue_remote_control(self._remote_disabled)
+                    await asyncio.sleep(0)
                     continue
                 if envelope.get("type") == "alexa_endpoints_ready":
                     self._alexa_snapshot_ready(envelope)

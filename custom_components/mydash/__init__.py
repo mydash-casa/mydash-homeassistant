@@ -2,6 +2,7 @@
 import asyncio
 import logging
 from dataclasses import dataclass
+from functools import partial
 
 import aiohttp
 
@@ -61,9 +62,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: MyDashConfigEntry) -> bo
         # Reflect a cloud stop in options so the next local toggle is an explicit enable.
         hass.config_entries.async_update_entry(entry, options={**entry.options, const.CONF_REMOTE_ACCESS: False})
 
+    async def remote_enable() -> None:
+        nonlocal remote_enabled
+        remote_enabled = True
+        # Persist the option before configuring the relay, including when policy resolution fails.
+        hass.config_entries.async_update_entry(entry, options={**entry.options, const.CONF_REMOTE_ACCESS: True})
+        await configure_remote_from_options(hass, entry, connection, source="dashboard")
+
     connection = PlatformConnection(async_get_clientsession(hass), f"{const.PLATFORM_URL}/integration/connect",
                                     entry.data[const.CONF_TOKEN], handle, token_refused, identity=identity,
-                                    on_connected=alexa_config.async_connected, on_remote_disabled=remote_disabled)
+                                    on_connected=alexa_config.async_connected, on_remote_disabled=remote_disabled,
+                                    on_remote_enable=remote_enable)
     remote_enabled = entry.options.get(const.CONF_REMOTE_ACCESS, False)
     await configure_remote(hass, entry, connection)
     alexa_config._publish_endpoints = connection.set_alexa_endpoints
@@ -101,10 +110,10 @@ async def configure_remote(hass, entry, connection):
         await _configure_remote(hass, entry, connection.set_remote)
 
 
-async def configure_remote_from_options(hass, entry, connection):
+async def configure_remote_from_options(hass, entry, connection, *, source="options"):
     async with connection.remote_lock:
         # One explicit announcement avoids racing a rejected reconnect-style announcement.
-        await _configure_remote(hass, entry, connection.enable_remote)
+        await _configure_remote(hass, entry, partial(connection.enable_remote, source=source))
 
 
 async def _configure_remote(hass, entry, set_remote):
