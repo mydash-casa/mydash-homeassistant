@@ -3,11 +3,11 @@
   "name": "MyDash Casa",
   "codeowners": ["@rafgirao"],
   "config_flow": true,
-  "dependencies": ["http"],
+  "dependencies": ["alexa", "http", "network"],
   "documentation": "https://github.com/mydash-casa/mydash-homeassistant",
   "integration_type": "service",
   "iot_class": "cloud_push",
   "issue_tracker": "https://github.com/mydash-casa/mydash-homeassistant/issues",
   "requirements": [],
-  "version": "0.2.0"
+  "version": "0.2.1"
 }
