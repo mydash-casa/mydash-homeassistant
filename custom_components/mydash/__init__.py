@@ -1,0 +1,118 @@
+"""MyDash Casa: Alexa reaches this home through an outbound connection, so no token or port leaves the house."""
+import asyncio
+import logging
+from dataclasses import dataclass
+
+import aiohttp
+
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers import issue_registry as ir
+
+from . import const
+from .alexa_config import MyDashAlexaConfig, async_handle_directive
+from .connection import PlatformConnection
+from .identity import CONF_HOME_PRIVATE_KEY, async_home_identity
+from .remote import RemoteRelay
+from .remote_security import UnsafeRemoteAccess, create_policy
+
+
+@dataclass
+class MyDashRuntime:
+    connection: PlatformConnection
+    alexa_config: MyDashAlexaConfig
+
+
+type MyDashConfigEntry = ConfigEntry[MyDashRuntime]
+
+
+async def async_setup_entry(hass: HomeAssistant, entry: MyDashConfigEntry) -> bool:
+    stored_key = entry.data.get(CONF_HOME_PRIVATE_KEY)
+    identity = await async_home_identity(hass, entry.title or entry.data[const.CONF_HOME_ID], stored_key)
+    if not stored_key:
+        hass.config_entries.async_update_entry(entry, data={**entry.data, CONF_HOME_PRIVATE_KEY: identity.private_key})
+    exposed: set[str] = set(entry.options.get(const.CONF_EXPOSED, []))
+    alexa_config = MyDashAlexaConfig(
+        hass, exposed=exposed, user_identifier=entry.data[const.CONF_HOME_ID],
+        integration_token=entry.data[const.CONF_TOKEN], identity=identity,
+    )
+    await alexa_config.async_initialize()
+
+    async def handle(directive: dict) -> dict:
+        return await async_handle_directive(hass, alexa_config, directive)
+
+    @callback
+    def token_refused() -> None:
+        entry.async_start_reauth(hass)
+
+    async def options_changed(hass: HomeAssistant, changed: ConfigEntry) -> None:
+        await alexa_config.async_update_exposed(set(changed.options.get(const.CONF_EXPOSED, [])))
+        nonlocal remote_enabled
+        enabled = changed.options.get(const.CONF_REMOTE_ACCESS, False)
+        if enabled == remote_enabled:
+            return
+        remote_enabled = enabled
+        await configure_remote(hass, changed, connection)
+
+    connection = PlatformConnection(async_get_clientsession(hass), f"{const.PLATFORM_URL}/integration/connect",
+                                    entry.data[const.CONF_TOKEN], handle, token_refused, identity=identity,
+                                    on_connected=alexa_config.async_connected)
+    remote_enabled = entry.options.get(const.CONF_REMOTE_ACCESS, False)
+    await configure_remote(hass, entry, connection)
+    alexa_config._publish_endpoints = connection.set_alexa_endpoints
+    await alexa_config.async_publish_endpoints()
+    await alexa_config.async_start_reporting()
+    entry.runtime_data = MyDashRuntime(connection, alexa_config)
+    entry.async_on_unload(entry.add_update_listener(options_changed))
+    entry.async_create_background_task(hass, connection.run(), "mydash_platform_connection")
+    return True
+
+
+async def async_unload_entry(hass: HomeAssistant, entry: MyDashConfigEntry) -> bool:
+    await entry.runtime_data.alexa_config.async_stop_reporting()
+    await entry.runtime_data.connection.stop()
+    return True
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: MyDashConfigEntry) -> None:
+    """Revoke the credential even when an entry was never loaded."""
+    try:
+        session = async_get_clientsession(hass)
+        async with session.post(
+            f"{const.PLATFORM_URL}/integration/revoke",
+            headers={"Authorization": f"Bearer {entry.data[const.CONF_TOKEN]}"},
+            timeout=aiohttp.ClientTimeout(total=5),
+        ) as response:
+            response.raise_for_status()
+    except Exception as error:
+        # Local removal must remain possible while the platform is unavailable.
+        logging.getLogger(__name__).warning("Token revocation failed: %s", type(error).__name__)
+
+
+async def configure_remote(hass, entry, connection):
+    async with connection.remote_lock:
+        await _configure_remote(hass, entry, connection)
+
+
+async def _configure_remote(hass, entry, connection):
+    issue_id = f"remote_access_{entry.entry_id}"
+    if not entry.options.get(const.CONF_REMOTE_ACCESS, False):
+        await connection.set_remote(None)
+        ir.async_delete_issue(hass, const.DOMAIN, issue_id)
+        return
+    try:
+        policy = await asyncio.wait_for(create_policy(hass), 10)
+        if not entry.options.get(const.CONF_REMOTE_ACCESS, False):
+            await connection.set_remote(None)
+            ir.async_delete_issue(hass, const.DOMAIN, issue_id)
+            return
+        await connection.set_remote(RemoteRelay(policy))
+    except Exception as error:
+        await connection.set_remote(None)
+        logging.getLogger(__name__).warning("Remote access unavailable: %s", type(error).__name__)
+        translation_key = "local_server_unresolved" if isinstance(error, UnsafeRemoteAccess) and str(error) == "local_server_unresolved" else "unsafe_remote_access"
+        ir.async_create_issue(hass, const.DOMAIN, issue_id, is_fixable=False,
+                              severity=ir.IssueSeverity.ERROR, translation_key=translation_key)
+        return
+    ir.async_delete_issue(hass, const.DOMAIN, issue_id)

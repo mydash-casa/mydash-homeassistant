@@ -1,0 +1,37 @@
+{
+  "fragmentBytes": 32768,
+  "maxFrameBytes": 524288,
+  "deadlineMs": 60000,
+  "ackDeadlineMs": 15000,
+  "openDeadlineMs": 10000,
+  "windowMessages": 32,
+  "queuedMessages": 128,
+  "sessions": 8,
+  "browserToHa": {
+    "maxMessageBytes": 524288,
+    "totalWindows": 8
+  },
+  "haToBrowser": {
+    "maxMessageBytes": 16777216,
+    "totalWindows": 2,
+    "idleDivisor": 4,
+    "pollMs": 50,
+    "stallMs": 1000,
+    "minimumBytesPerSecond": 65536,
+    "priorityMs": 1000,
+    "rateBytes": 1048576
+  },
+  "upload": {
+    "maxBytes": 16777216,
+    "chunkBytes": 65536,
+    "windowMessages": 4,
+    "graceMs": 15000,
+    "minimumBytesPerSecond": 1024
+  },
+  "writeDeadlineMs": 5000,
+  "messageRate": 2500,
+  "rateBucketMs": 100,
+  "fragmentThresholdBytes": 65536,
+  "maxActive": 56,
+  "maxDispatchers": 64
+}

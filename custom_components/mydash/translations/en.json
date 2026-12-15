@@ -1,0 +1,52 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Sign in to MyDash Casa",
+        "data": {
+          "email": "Email",
+          "password": "Password"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Sign in to MyDash Casa again",
+        "data": {
+          "email": "Email",
+          "password": "Password"
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "Wrong email or password.",
+      "too_many_attempts": "Too many attempts. Wait 15 minutes and try again.",
+      "cannot_connect": "Could not reach MyDash Casa. Check the internet connection and try again.",
+      "instance_mismatch": "This home is bound to another Home Assistant. Contact support to verify ownership and reset the home binding, then sign in again."
+    },
+    "abort": {
+      "already_configured": "This home is already connected.",
+      "reauth_successful": "Signed in again.",
+      "wrong_account": "That account belongs to another home. Sign in with the account of this home."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "MyDash Casa options",
+        "data": {
+          "exposed_entities": "Devices",
+          "remote_access": "Remote access"
+        }
+      }
+    }
+  },
+  "issues": {
+    "unsafe_remote_access": {
+      "title": "Remote access cannot be enabled safely",
+      "description": "MyDash has kept remote access off. Configure use_x_forwarded_for and trust only the integration source address in trusted_proxies. This is required even with IP bans disabled: Home Assistant must see the real remote client to protect local-only users and webhooks and to avoid banning your local connection. Remove the integration source address from the trusted_networks authentication provider. The internal URL must point directly to this Home Assistant HTTP server on a local interface. Restart Home Assistant after correcting its HTTP configuration, or turn Remote access off and on to retry. Alexa remains available."
+    },
+    "local_server_unresolved": {
+      "title": "Home Assistant local address could not be determined",
+      "description": "MyDash has kept remote access off because Home Assistant's internal URL could not be resolved and no usable fallback address was available. Set Home Assistant's internal URL to an address reachable from Home Assistant, such as its LAN IP, or make sure the network integration announces one. Turn Remote access off and on to retry. Alexa remains available."
+    }
+  }
+}
