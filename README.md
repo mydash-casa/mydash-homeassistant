@@ -24,3 +24,7 @@ Google Home support is coming soon.
 ## Support
 
 For help, email [help@mydash.casa](mailto:help@mydash.casa) or [report an issue](https://github.com/mydash-casa/mydash-homeassistant/issues).
+
+## License
+
+Apache License 2.0 (see `LICENSE` and `NOTICE`). The license does not grant use of the MyDash Casa name.
