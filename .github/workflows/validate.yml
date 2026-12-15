@@ -23,3 +23,5 @@ jobs:
       - uses: hacs/action@main
         with:
           category: integration
+          # Unlicensed on purpose (all rights reserved); installs go through the custom repository link.
+          ignore: license
