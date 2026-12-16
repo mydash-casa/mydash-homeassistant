@@ -5,7 +5,7 @@ MyDash Casa connects your Home Assistant home to Alexa and gives you remote acce
 ## Requirements
 
 - Home Assistant 2026.10 or newer.
-- A MyDash Casa account: [sign up](https://app.mydash.casa/signup).
+- A MyDash Casa account: [sign up](https://app.mydash.casa/login).
 
 ## Installation
 
