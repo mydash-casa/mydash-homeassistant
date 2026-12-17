@@ -17,6 +17,7 @@ import aiohttp
 from homeassistant.components.alexa import entities as alexa_entities
 from homeassistant.components.alexa import state_report as alexa_state_report
 from homeassistant.components.alexa.config import AbstractConfig
+from homeassistant.components.alexa.const import API_CHANGE, Cause
 from homeassistant.components.alexa.errors import NoTokenAvailable, RequireRelink
 from homeassistant.components.alexa.smart_home import async_handle_message
 from homeassistant.const import EVENT_STATE_CHANGED
@@ -58,6 +59,8 @@ class MyDashAlexaConfig(AbstractConfig):
         self._reporting_lock = asyncio.Lock()
         self._synced_exposed = set(exposed)
         self._reported_exposed: set[str] = set()
+        # Added endpoints still waiting for their first state: Alexa calls them unresponsive until it arrives.
+        self._state_owed: set[str] = set()
         self._initial_sync_pending = True
         self._connectivity_pending = False
         self._reporting_reschedule = False
@@ -118,12 +121,9 @@ class MyDashAlexaConfig(AbstractConfig):
             # An older removal may have settled before the snapshot acknowledgement.
             # Consume the request before discovery so reconnects during it trigger another pass.
             self._initial_sync_pending = True
-            await self._async_sync_exposed()
-            for entity in self.reportable_entities():
-                if not self.supports_endpoint_health(entity):
-                    continue
-                await alexa_state_report.async_send_changereport_message(
-                    self.hass, self, entity, list(entity.serialize_properties()))
+            reported = await self._async_sync_exposed()
+            await self._async_report_states(
+                {entity.entity_id for entity in self.reportable_entities()} - reported)
         except Exception:
             self._connectivity_pending = True
             raise
@@ -282,7 +282,8 @@ class MyDashAlexaConfig(AbstractConfig):
         await self.async_publish_endpoints()
         await self.async_retry_reporting()
 
-    async def _async_sync_exposed(self) -> None:
+    async def _async_sync_exposed(self) -> set[str]:
+        """Sends Alexa the endpoint changes; returns the entities whose state it reported."""
         exposed = {entity.entity_id for entity in self.reportable_entities()}
         added = sorted(exposed if self._initial_sync_pending else exposed - self._reported_exposed)
         removed = sorted(self._synced_exposed - self._exposed)
@@ -293,11 +294,53 @@ class MyDashAlexaConfig(AbstractConfig):
         self._initial_sync_pending = not add_ok
         if add_ok:
             self._reported_exposed.update(added)
+            self._state_owed.update(added)
         delete_ok = await self._async_try_send_entities(alexa_state_report.async_send_delete_message, removed)
         if delete_ok:
             self._synced_exposed.difference_update(removed)
             self._reported_exposed.difference_update(removed)
+            self._state_owed.difference_update(removed)
             await self._async_save_exposed()
+        # After the removals, so a failing report cannot hold them back; what it misses stays owed for the next pass.
+        return await self._async_report_states(set(self._state_owed))
+
+    async def _async_report_states(self, entity_ids: set[str]) -> set[str]:
+        reported = set()
+        for entity in self.reportable_entities():
+            if entity.entity_id not in entity_ids:
+                continue
+            if not self.supports_endpoint_health(entity):
+                # Scenes and scripts have no state for Alexa to keep.
+                self._state_owed.discard(entity.entity_id)
+                continue
+            if not await self._async_send_state(entity):
+                continue
+            reported.add(entity.entity_id)
+            self._state_owed.discard(entity.entity_id)
+        return reported
+
+    async def _async_send_state(self, entity) -> bool:
+        """Sends the entity's ChangeReport; True only once Amazon's gateway accepted it.
+
+        HA's own sender swallows timeouts and error replies, so a state owed to a new endpoint could be lost silently.
+        """
+        payload = {API_CHANGE: {"cause": {"type": Cause.APP_INTERACTION}, "properties": list(entity.serialize_properties())}}
+        message = alexa_state_report.AlexaResponse(name="ChangeReport", namespace="Alexa", payload=payload)
+        for attempt in range(2):
+            token = await self.async_get_access_token()
+            message.set_endpoint_full(token, entity.alexa_id())
+            try:
+                # The session HA's senders use, so every event to the gateway leaves the same way.
+                async with asyncio.timeout(15):
+                    response = await alexa_state_report.async_get_clientsession(self.hass).post(
+                        self.endpoint, headers={"Authorization": f"Bearer {token}"}, json=message.serialize())
+            except (TimeoutError, aiohttp.ClientError):
+                return False
+            if response.status == 401 and attempt == 0:
+                self.async_invalidate_access_token()
+                continue
+            return response.status == 202
+        return False
 
     async def _async_try_send_entities(self, send, entity_ids: list[str]) -> bool:
         if not entity_ids:
