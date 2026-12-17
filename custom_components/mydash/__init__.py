@@ -12,6 +12,8 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers import issue_registry as ir
 
 from . import const
+from .alexa_types import migrate_types
+from .devices import async_setup_panel, remove_panel
 from .alexa_config import MyDashAlexaConfig, async_handle_directive
 from .connection import PlatformConnection
 from .identity import CONF_HOME_PRIVATE_KEY, async_home_identity
@@ -33,10 +35,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: MyDashConfigEntry) -> bo
     identity = await async_home_identity(hass, entry.title or entry.data[const.CONF_HOME_ID], stored_key)
     if not stored_key:
         hass.config_entries.async_update_entry(entry, data={**entry.data, CONF_HOME_PRIVATE_KEY: identity.private_key})
+    options = migrate_types(hass, entry.options)
+    if options != entry.options:
+        hass.config_entries.async_update_entry(entry, options=options)
     exposed: set[str] = set(entry.options.get(const.CONF_EXPOSED, []))
     alexa_config = MyDashAlexaConfig(
         hass, exposed=exposed, user_identifier=entry.data[const.CONF_HOME_ID],
-        integration_token=entry.data[const.CONF_TOKEN], identity=identity,
+        integration_token=entry.data[const.CONF_TOKEN], identity=identity, alexa_types=options[const.CONF_ALEXA_TYPES],
     )
     await alexa_config.async_initialize()
 
@@ -48,7 +53,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: MyDashConfigEntry) -> bo
         entry.async_start_reauth(hass)
 
     async def options_changed(hass: HomeAssistant, changed: ConfigEntry) -> None:
-        await alexa_config.async_update_exposed(set(changed.options.get(const.CONF_EXPOSED, [])))
+        await alexa_config.async_update_exposed(set(changed.options.get(const.CONF_EXPOSED, [])), dict(changed.options.get(const.CONF_ALEXA_TYPES, {})))
         nonlocal remote_enabled
         enabled = changed.options.get(const.CONF_REMOTE_ACCESS, False)
         if enabled == remote_enabled:
@@ -79,12 +84,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: MyDashConfigEntry) -> bo
     await alexa_config.async_publish_endpoints()
     await alexa_config.async_start_reporting()
     entry.runtime_data = MyDashRuntime(connection, alexa_config)
+    await async_setup_panel(hass, entry)
     entry.async_on_unload(entry.add_update_listener(options_changed))
     entry.async_create_background_task(hass, connection.run(), "mydash_platform_connection")
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: MyDashConfigEntry) -> bool:
+    remove_panel(hass, entry)
     await entry.runtime_data.alexa_config.async_stop_reporting()
     await entry.runtime_data.connection.stop()
     return True

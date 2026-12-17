@@ -35,6 +35,7 @@ class PlatformConnection:
 
     def __init__(self, session: aiohttp.ClientSession, url: str, token: str, handle: DirectiveHandler,
                  on_token_refused: Callable[[], None], *, instance_id: str = "", identity: HomeIdentity | None = None, on_connected: Callable[[], None] | None = None, on_remote_disabled: Callable[[], Awaitable[None]] | None = None, on_remote_enable: Callable[[], Awaitable[None]] | None = None) -> None:
+        self.alexa_limit: int | None = None
         self._session = session
         self._url = url
         self._token = token
@@ -239,6 +240,9 @@ class PlatformConnection:
                     continue
                 if not isinstance(envelope, dict):
                     continue
+                if envelope.get("type") == "alexa_allowance":
+                    self._receive_allowance(envelope)
+                    continue
                 if envelope.get("type") == "remote_enable":
                     self._queue_remote_control(self._remote_enable)
                     await asyncio.sleep(0)
@@ -270,6 +274,13 @@ class PlatformConnection:
             await socket.close()
             self._published_alexa_snapshot = None
             self._alexa_connection_ready = False
+
+    def _receive_allowance(self, envelope) -> None:
+        if "limit" not in envelope:
+            return
+        limit = envelope["limit"]
+        if limit is None or (type(limit) is int and limit >= 0):
+            self.alexa_limit = limit
 
     def _alexa_snapshot_ready(self, envelope) -> None:
         # Exposure changes have their own delta reports; only reconnect needs a full resync.

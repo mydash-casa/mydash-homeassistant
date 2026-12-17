@@ -1,13 +1,22 @@
 {
   "domain": "mydash",
   "name": "MyDash Casa",
-  "codeowners": ["@rafgirao"],
+  "codeowners": [
+    "@rafgirao"
+  ],
   "config_flow": true,
-  "dependencies": ["alexa", "http", "network"],
+  "dependencies": [
+    "alexa",
+    "frontend",
+    "http",
+    "network",
+    "panel_custom",
+    "websocket_api"
+  ],
   "documentation": "https://github.com/mydash-casa/mydash-homeassistant",
   "integration_type": "service",
   "iot_class": "cloud_push",
   "issue_tracker": "https://github.com/mydash-casa/mydash-homeassistant/issues",
   "requirements": [],
-  "version": "0.2.9"
+  "version": "0.4.0"
 }

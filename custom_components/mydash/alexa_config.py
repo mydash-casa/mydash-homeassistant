@@ -17,7 +17,7 @@ import aiohttp
 from homeassistant.components.alexa import entities as alexa_entities
 from homeassistant.components.alexa import state_report as alexa_state_report
 from homeassistant.components.alexa.config import AbstractConfig
-from homeassistant.components.alexa.const import API_CHANGE, Cause
+from homeassistant.components.alexa.const import API_CHANGE, CONF_DISPLAY_CATEGORIES, Cause
 from homeassistant.components.alexa.errors import NoTokenAvailable, RequireRelink
 from homeassistant.components.alexa.smart_home import async_handle_message
 from homeassistant.const import EVENT_STATE_CHANGED
@@ -27,6 +27,7 @@ from homeassistant.helpers.event import async_track_state_change_event, async_tr
 from homeassistant.helpers.storage import Store
 from homeassistant.util.dt import utcnow
 
+from .alexa_types import TYPE_CHOICES, default_type, migrate_types
 from .const import PLATFORM_URL
 from .identity import HomeIdentity, IdentityRefused, alexa_token_headers
 
@@ -40,9 +41,11 @@ QUERY_NAMESPACES = {"Alexa.Discovery", "Alexa.Authorization"}
 class MyDashAlexaConfig(AbstractConfig):
     """Alexa sees exactly the entities chosen in the integration's options."""
 
-    def __init__(self, hass: HomeAssistant, exposed: set[str], user_identifier: str, *, integration_token: str = "", identity: HomeIdentity | None = None) -> None:
+    def __init__(self, hass: HomeAssistant, exposed: set[str], user_identifier: str, *, integration_token: str = "",
+                 identity: HomeIdentity | None = None, alexa_types: dict[str, str] | None = None) -> None:
         super().__init__(hass)
         self._exposed = set(exposed)
+        self._alexa_types = dict(alexa_types) if alexa_types is not None else migrate_types(hass, {"exposed_entities": exposed})["alexa_types"]
         self._user_identifier = user_identifier
         self._integration_token = integration_token
         self._identity = identity
@@ -155,6 +158,12 @@ class MyDashAlexaConfig(AbstractConfig):
     @callback
     def should_expose(self, entity_id: str) -> bool:
         return entity_id in self._exposed
+
+    @property
+    def entity_config(self) -> dict[str, Any]:
+        typed = {entity_id: self._alexa_types.get(entity_id) or default_type(self.hass, entity_id)
+                 for entity_id in self._exposed if entity_id.split('.')[0] in TYPE_CHOICES}
+        return {entity_id: {CONF_DISPLAY_CATEGORIES: category} for entity_id, category in typed.items() if category}
 
     @callback
     def async_invalidate_access_token(self) -> None:
@@ -277,8 +286,15 @@ class MyDashAlexaConfig(AbstractConfig):
                 # Exception messages may contain tokens or response bodies.
                 _LOGGER.warning("Alexa reporting failed: %s", type(error).__name__)
 
-    async def async_update_exposed(self, exposed: set[str]) -> None:
+    async def async_update_exposed(self, exposed: set[str], alexa_types: dict[str, str]) -> None:
+        changed = {entity_id for entity_id in self._exposed & exposed
+                   if self._alexa_types.get(entity_id) != alexa_types.get(entity_id)}
+        # Exposure applies at once: a device the owner turned off must stop answering even while a report runs.
         self._exposed = set(exposed)
+        self._alexa_types = dict(alexa_types)
+        async with self._reporting_lock:
+            # An in-flight add must finish before invalidation or it would erase the retype.
+            self._reported_exposed.difference_update(changed)
         await self.async_publish_endpoints()
         await self.async_retry_reporting()
 

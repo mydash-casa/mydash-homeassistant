@@ -33,7 +33,6 @@
       "init": {
         "title": "MyDash Casa options",
         "data": {
-          "exposed_entities": "Devices",
           "remote_access": "Remote access"
         }
       }
