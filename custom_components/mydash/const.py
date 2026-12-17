@@ -9,3 +9,4 @@ CONF_AS_LIGHTS = "alexa_lights"
 CONF_ALEXA_TYPES = "alexa_types"
 
 CONF_REMOTE_ACCESS = "remote_access"
+PANEL_PATH = "mydash"

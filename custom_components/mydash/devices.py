@@ -11,7 +11,7 @@ from homeassistant.core import callback
 from homeassistant.helpers import area_registry, device_registry, entity_registry
 
 from .alexa_types import TYPE_CHOICES, default_type, entity_name
-from .const import CONF_ALEXA_TYPES, CONF_EXPOSED, DOMAIN
+from .const import CONF_ALEXA_TYPES, CONF_EXPOSED, DOMAIN, PANEL_PATH
 
 PANEL_URL = '/mydash_static/mydash-panel.js'
 PANEL_FILE = Path(__file__).with_name('mydash-panel.js')
@@ -34,7 +34,7 @@ async def async_setup_panel(hass, entry):
     entries.add(entry.entry_id)
     if already_visible:
         return
-    await panel_custom.async_register_panel(hass, frontend_url_path='mydash',
+    await panel_custom.async_register_panel(hass, frontend_url_path=PANEL_PATH,
         webcomponent_name='mydash-panel', sidebar_title='MyDash',
         sidebar_icon='mdi:home-assistant', module_url=f'{PANEL_URL}?v={await hass.async_add_executor_job(panel_version)}', require_admin=True)
 
@@ -45,7 +45,7 @@ def remove_panel(hass, entry):
     entries = data.get('entries', set())
     entries.discard(entry.entry_id)
     if not entries:
-        frontend.async_remove_panel(hass, 'mydash')
+        frontend.async_remove_panel(hass, PANEL_PATH)
 
 
 @callback

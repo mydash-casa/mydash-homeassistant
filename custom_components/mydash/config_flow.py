@@ -11,7 +11,7 @@ from homeassistant.helpers.instance_id import async_get as async_get_instance_id
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .identity import CONF_HOME_PRIVATE_KEY, async_home_identity
-from .const import CONF_HOME_ID, CONF_REMOTE_ACCESS, CONF_TOKEN, DOMAIN, PLATFORM_URL
+from .const import CONF_HOME_ID, CONF_REMOTE_ACCESS, CONF_TOKEN, DOMAIN, PANEL_PATH, PLATFORM_URL
 
 LOGIN_SCHEMA = vol.Schema({vol.Required(CONF_EMAIL): str, vol.Required(CONF_PASSWORD): str})
 LOGIN_ERRORS = {401: "invalid_auth", 429: "too_many_attempts", 409: "instance_mismatch"}
@@ -123,4 +123,5 @@ class MyDashOptionsFlow(OptionsFlow):
                 CONF_REMOTE_ACCESS: user_input.get(CONF_REMOTE_ACCESS, False)})
         schema = vol.Schema({vol.Optional(CONF_REMOTE_ACCESS,
             default=self.config_entry.options.get(CONF_REMOTE_ACCESS, False)): bool})
-        return self.async_show_form(step_id="init", data_schema=schema)
+        return self.async_show_form(step_id="init", data_schema=schema,
+            description_placeholders={"devices_url": f"/{PANEL_PATH}"})

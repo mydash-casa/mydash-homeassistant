@@ -34,7 +34,8 @@
         "title": "MyDash Casa options",
         "data": {
           "remote_access": "Remote access"
-        }
+        },
+        "description": "Choose which devices go to Alexa, and their type, on the [MyDash page]({devices_url})."
       }
     }
   },
