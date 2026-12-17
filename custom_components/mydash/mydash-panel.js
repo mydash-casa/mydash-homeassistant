@@ -41,7 +41,13 @@ class MyDashPanel extends HTMLElement {
         .toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:16px; margin:20px 0; }
         .search { flex:1; min-width:180px; } input[type=search] { width:100%; }
         input, select, button { font:inherit; color:var(--primary-text-color); background:var(--card-background-color); padding:10px; border:1px solid var(--divider-color); border-radius:6px; }
-        input[type=checkbox] { width:22px; height:22px; accent-color:var(--primary-color); }
+        /* Drawn like Home Assistant's own switches; still a checkbox underneath, so keyboard and screen readers work. */
+        input.switch { appearance:none; position:relative; width:36px; height:14px; padding:0; margin:0 4px; border:0; border-radius:7px; cursor:pointer; background:var(--switch-unchecked-track-color, var(--disabled-text-color)); transition:background .15s; }
+        input.switch::before { content:''; position:absolute; top:-3px; left:-4px; width:20px; height:20px; border-radius:50%; background:var(--switch-unchecked-button-color, #fafafa); box-shadow:0 1px 3px rgba(0,0,0,.4); transition:transform .15s, background .15s; }
+        input.switch:checked { background:var(--switch-checked-track-color, var(--primary-color)); }
+        input.switch:checked::before { transform:translateX(24px); background:var(--switch-checked-button-color, var(--primary-color)); }
+        input.switch:focus-visible { outline:2px solid var(--primary-color); outline-offset:4px; }
+        input.switch:disabled { cursor:default; }
         label { display:flex; align-items:center; gap:8px; } .search { display:grid; gap:6px; }
         article { display:grid; grid-template-columns:minmax(0,1fr) auto 160px; align-items:center; gap:20px; padding:16px; background:var(--card-background-color); border:1px solid var(--divider-color); border-radius:10px; margin:10px 0; }
         .name { font-weight:600; overflow-wrap:anywhere; } .area { opacity:.75; margin-top:4px; } h2 { font-size:18px; margin:24px 0 12px; }
@@ -184,6 +190,8 @@ class MyDashPanel extends HTMLElement {
     const toggleLabel = this.textElement('label', 'Alexa');
     const toggle = document.createElement('input');
     toggle.type = 'checkbox';
+    toggle.className = 'switch';
+    toggle.setAttribute('role', 'switch');
     toggle.checked = device.exposed;
     toggle.disabled = this.saving || (!device.exposed && full);
     toggle.setAttribute('aria-label', `Alexa: ${device.name}`);
