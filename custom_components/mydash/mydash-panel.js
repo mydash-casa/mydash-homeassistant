@@ -47,7 +47,7 @@ class MyDashPanel extends HTMLElement {
         :host { display:block; height:100%; overflow:auto; color:var(--primary-text-color); background:var(--primary-background-color); font-family:var(--paper-font-body1_-_font-family, sans-serif); }
         header { display:flex; align-items:center; gap:16px; padding:12px 20px; border-bottom:1px solid var(--divider-color); }
         h1 { font-size:22px; margin:0; } main { max-width:960px; margin:auto; padding:24px; }
-        .toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:16px; margin:20px 0; }
+        .toolbar { display:flex; flex-wrap:wrap; align-items:end; gap:16px; margin:20px 0; }
         .search { flex:1; min-width:180px; } input[type=search] { width:100%; }
         input, select, button { font:inherit; color:var(--primary-text-color); background:var(--card-background-color); padding:10px; border:1px solid var(--divider-color); border-radius:6px; }
         /* Drawn like Home Assistant's own switches; still a checkbox underneath, so keyboard and screen readers work. */
@@ -57,23 +57,23 @@ class MyDashPanel extends HTMLElement {
         input.switch:checked::before { transform:translateX(24px); background:var(--switch-checked-button-color, var(--primary-color)); }
         input.switch:focus-visible { outline:2px solid var(--primary-color); outline-offset:4px; }
         input.switch:disabled { cursor:default; }
-        label { display:flex; align-items:center; gap:8px; } .search { display:grid; gap:6px; }
+        label { display:flex; align-items:center; gap:8px; } .field { display:grid; gap:6px; }
         article { display:grid; grid-template-columns:minmax(0,1fr) auto 160px; align-items:center; gap:20px; padding:16px; background:var(--card-background-color); border:1px solid var(--divider-color); border-radius:10px; margin:10px 0; }
         .name { font-weight:600; overflow-wrap:anywhere; } .area { opacity:.75; margin-top:4px; } h2 { font-size:18px; margin:24px 0 12px; }
         a { color:var(--primary-color); } #error { color:var(--error-color, #c62828); } [hidden] { display:none!important; }
         .section-head { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px; margin:24px 0 12px; } .section-head h2 { margin:0; }
-        #all-actions { display:flex; flex-wrap:wrap; align-items:center; gap:12px; } .bulk { display:flex; gap:8px; } .bulk button { padding:6px 12px; }
+        .bulk { display:flex; gap:8px; } .bulk button { padding:6px 12px; }
         #limit { line-height:1.6; } button { cursor:pointer; } :disabled { opacity:.55; }
-        @media(max-width:600px) { main { padding:16px; } article { grid-template-columns:1fr; gap:12px; } .toolbar { align-items:stretch; } }
+        @media(max-width:600px) { main { padding:16px; } article { grid-template-columns:1fr; gap:12px; } }
       </style>
       <header><ha-menu-button></ha-menu-button><h1>MyDash</h1></header>
       <main><p>Choose which devices Alexa can use and how they appear.</p>
         <div id="limit" hidden><span id="counter"></span> <span id="reason" hidden>Device limit reached.</span> <a href="https://app.mydash.casa/account/billing/plans" target="_blank" rel="noopener">View plans</a></div>
-        <div class="toolbar"><label class="search">Search devices<input id="search" type="search" placeholder="Name or area"></label>
-        <label id="account-field" hidden>Account<select id="account"></select></label>
-        <label>Show<select id="show"><option value="all">All</option><option value="in">In Alexa</option><option value="out">Not in Alexa</option></select></label>
-        <label>Sort by<select id="sort"><option value="area">Area</option><option value="name">Name</option></select></label><button id="refresh">Refresh</button></div>
-        <p id="error" role="alert"></p><div id="all-actions"></div><div id="rows" aria-live="polite"></div>
+        <div class="toolbar"><label class="field search">Search devices<input id="search" type="search" placeholder="Name or area"></label>
+        <label id="account-field" class="field" hidden>Account<select id="account"></select></label>
+        <label class="field">Show<select id="show"><option value="all">All</option><option value="in">In Alexa</option><option value="out">Not in Alexa</option></select></label>
+        <label class="field">Sort by<select id="sort"><option value="area">Area</option><option value="name">Name</option></select></label><button id="refresh">Refresh</button></div>
+        <p id="error" role="alert"></p><div id="all-actions" class="section-head"></div><div id="rows" aria-live="polite"></div>
       </main>`;
     this.shadowRoot.querySelector('#search').addEventListener('input', event => {
       this.query = event.target.value.toLowerCase();
