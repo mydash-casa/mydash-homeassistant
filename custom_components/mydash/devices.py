@@ -52,6 +52,7 @@ def remove_panel(hass, entry):
 def register_commands(hass):
     websocket_api.async_register_command(hass, list_devices)
     websocket_api.async_register_command(hass, update_device)
+    websocket_api.async_register_command(hass, bulk_update)
 
 
 def loaded_entries(hass):
@@ -175,11 +176,49 @@ def update_device(hass, connection, msg):
     if update.get('exposed'):
         exposed.add(entity_id)
     chosen = dict(entry.options.get(CONF_ALEXA_TYPES, {}))
-    category = update.get('type') or chosen.get(entity_id) or default_type(hass, entity_id)
-    if state.domain in TYPE_CHOICES and category:
-        chosen[entity_id] = category
+    freeze_type(hass, chosen, state, update.get('type'))
     save_options(hass, entry, exposed, chosen)
     connection.send_result(msg['id'], device_row(hass, entry, entity_id))
+
+
+@websocket_api.websocket_command({vol.Required('type'): 'mydash/devices/bulk', vol.Optional('entry_id'): str,
+    vol.Required('entity_ids'): [str], vol.Required('exposed'): bool})
+@websocket_api.require_admin
+@callback
+def bulk_update(hass, connection, msg):
+    """Adds or removes a room, or the whole page, in one save."""
+    entry = entry_or_error(hass, connection, msg)
+    if entry is None:
+        return
+    exposed = set(entry.options.get(CONF_EXPOSED, []))
+    chosen = dict(entry.options.get(CONF_ALEXA_TYPES, {}))
+    if not msg['exposed']:
+        removed = exposed & set(msg['entity_ids'])
+        save_options(hass, entry, exposed - removed, chosen)
+        connection.send_result(msg['id'], {'changed': len(removed)})
+        return
+    adding = [state for state in map(hass.states.get, dict.fromkeys(msg['entity_ids']))
+              if state is not None and state.entity_id not in exposed and alexa_can_use(hass, state)]
+    limit = entry.runtime_data.connection.alexa_limit
+    free = None if limit is None else max(limit - used_slots(hass, entry), 0)
+    # All or nothing: half a room in Alexa would surprise the owner more than a clear refusal.
+    if free is not None and len(adding) > free:
+        connection.send_error(msg['id'], 'limit_reached', f'Only {free} of these {len(adding)} devices fit in your plan, so none were added. '
+                              'Visit https://app.mydash.casa/account/billing/plans')
+        return
+    for state in adding:
+        freeze_type(hass, chosen, state, None)
+    save_options(hass, entry, exposed | {state.entity_id for state in adding}, chosen)
+    connection.send_result(msg['id'], {'changed': len(adding)})
+
+
+def freeze_type(hass, chosen, state, requested):
+    """Stores a switch's type when it goes to Alexa, so later name changes never retype it."""
+    if state.domain not in TYPE_CHOICES:
+        return
+    category = requested or chosen.get(state.entity_id) or default_type(hass, state.entity_id)
+    if category:
+        chosen[state.entity_id] = category
 
 
 # No await between a check and this write: concurrent commands always see the previous write.

@@ -7,15 +7,22 @@ function typeLabel(category) {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
-// What already reaches Alexa comes first: it is what the owner checks most, and what counts against the plan.
+// Every device sits under its room, so a room's buttons act on exactly what the owner sees under its title.
 function deviceSections(devices, sort) {
   const byName = (a, b) => a.name.localeCompare(b.name);
-  const exposed = devices.filter(device => device.exposed).sort(byName);
-  const others = devices.filter(device => !device.exposed);
-  const sections = exposed.length ? [{ title: 'In Alexa', devices: exposed }] : [];
-  if (sort !== 'area') return [...sections, { title: 'Other devices', devices: others.sort(byName) }];
-  const areas = [...new Set(others.map(device => device.area))].sort((a, b) => (!a) - (!b) || a.localeCompare(b));
-  return [...sections, ...areas.map(area => ({ title: area || 'No area', devices: others.filter(device => device.area === area).sort(byName) }))];
+  if (sort !== 'area') return [{ title: 'All devices', devices: [...devices].sort(byName) }];
+  const areas = [...new Set(devices.map(device => device.area))].sort((a, b) => (!a) - (!b) || a.localeCompare(b));
+  return areas.map(area => ({ title: area || 'No area', devices: devices.filter(device => device.area === area).sort(byName) }));
+}
+
+// Long enough to read the confirmation before clicking it again.
+const CONFIRM_WINDOW_MS = 10000;
+
+const SHOW_FILTERS = { all: () => true, in: device => device.exposed, out: device => !device.exposed };
+
+function shownDevices(devices, query, show) {
+  return devices.filter(device => SHOW_FILTERS[show](device)
+    && `${device.name} ${device.area} ${device.entity_id}`.toLowerCase().includes(query));
 }
 
 class MyDashPanel extends HTMLElement {
@@ -27,6 +34,8 @@ class MyDashPanel extends HTMLElement {
     this.exposedCount = 0;
     this.query = '';
     this.sort = 'area';
+    this.show = 'all';
+    this.confirming = null;
     this.saving = false;
     this.loads = 0;
     this.entryId = null;
@@ -52,6 +61,8 @@ class MyDashPanel extends HTMLElement {
         article { display:grid; grid-template-columns:minmax(0,1fr) auto 160px; align-items:center; gap:20px; padding:16px; background:var(--card-background-color); border:1px solid var(--divider-color); border-radius:10px; margin:10px 0; }
         .name { font-weight:600; overflow-wrap:anywhere; } .area { opacity:.75; margin-top:4px; } h2 { font-size:18px; margin:24px 0 12px; }
         a { color:var(--primary-color); } #error { color:var(--error-color, #c62828); } [hidden] { display:none!important; }
+        .section-head { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px; margin:24px 0 12px; } .section-head h2 { margin:0; }
+        #all-actions { display:flex; flex-wrap:wrap; align-items:center; gap:12px; } .bulk { display:flex; gap:8px; } .bulk button { padding:6px 12px; }
         #limit { line-height:1.6; } button { cursor:pointer; } :disabled { opacity:.55; }
         @media(max-width:600px) { main { padding:16px; } article { grid-template-columns:1fr; gap:12px; } .toolbar { align-items:stretch; } }
       </style>
@@ -60,8 +71,9 @@ class MyDashPanel extends HTMLElement {
         <div id="limit" hidden><span id="counter"></span> <span id="reason" hidden>Device limit reached.</span> <a href="https://app.mydash.casa/account/billing/plans" target="_blank" rel="noopener">View plans</a></div>
         <div class="toolbar"><label class="search">Search devices<input id="search" type="search" placeholder="Name or area"></label>
         <label id="account-field" hidden>Account<select id="account"></select></label>
+        <label>Show<select id="show"><option value="all">All</option><option value="in">In Alexa</option><option value="out">Not in Alexa</option></select></label>
         <label>Sort by<select id="sort"><option value="area">Area</option><option value="name">Name</option></select></label><button id="refresh">Refresh</button></div>
-        <p id="error" role="alert"></p><div id="rows" aria-live="polite"></div>
+        <p id="error" role="alert"></p><div id="all-actions"></div><div id="rows" aria-live="polite"></div>
       </main>`;
     this.shadowRoot.querySelector('#search').addEventListener('input', event => {
       this.query = event.target.value.toLowerCase();
@@ -69,6 +81,10 @@ class MyDashPanel extends HTMLElement {
     });
     this.shadowRoot.querySelector('#sort').addEventListener('change', event => {
       this.sort = event.target.value;
+      this.renderRows();
+    });
+    this.shadowRoot.querySelector('#show').addEventListener('change', event => {
+      this.show = event.target.value;
       this.renderRows();
     });
     this.shadowRoot.querySelector('#refresh').addEventListener('click', () => this.load());
@@ -126,20 +142,60 @@ class MyDashPanel extends HTMLElement {
     return this.entryId ? { entry_id: this.entryId } : {};
   }
 
-  async update(entityId, change) {
+  update(entityId, change) {
+    return this.save({ type: 'mydash/devices/update', ...this.account(), update: { entity_id: entityId, ...change } });
+  }
+
+  bulk(entityIds, exposed) {
+    return this.save({ type: 'mydash/devices/bulk', ...this.account(), entity_ids: entityIds, exposed });
+  }
+
+  async save(message) {
     if (this.saving) return;
     this.saving = true;
+    this.confirming = null;
     this.saveError = '';
     this.renderRows();
     try {
-      await this._hass.connection.sendMessagePromise({ type: 'mydash/devices/update', ...this.account(), update: { entity_id: entityId, ...change } });
+      await this._hass.connection.sendMessagePromise(message);
     } catch (error) {
       // Kept apart from load errors so the refresh after a refused save does not wipe the reason.
-      this.saveError = error.message || 'Could not save this device. Try again.';
+      this.saveError = error.message || 'Could not save. Try again.';
     } finally {
       this.saving = false;
     }
     await this.load();
+  }
+
+  // "Add all" and "Remove all" for a room, or for every device shown; removing asks for a second click,
+  // because taking devices out of Alexa breaks the routines and groups that use them.
+  bulkButtons(key, devices) {
+    const actions = document.createElement('div');
+    actions.className = 'bulk';
+    const addable = devices.filter(device => device.available && !device.exposed).map(device => device.entity_id);
+    const removable = devices.filter(device => device.exposed).map(device => device.entity_id);
+    const add = this.textElement('button', 'Add all');
+    add.disabled = this.saving || !addable.length;
+    add.addEventListener('click', () => this.bulk(addable, true));
+    // The pending removal is bound to the account and the exact devices it names, so a new account, search,
+    // filter or refreshed list never inherits it.
+    const pending = `${this.entryId}|${key}|${removable.join(',')}`;
+    const confirming = this.confirming === pending;
+    const remove = this.textElement('button', confirming ? `Confirm: remove ${removable.length}` : 'Remove all');
+    remove.disabled = this.saving || !removable.length;
+    remove.addEventListener('click', () => confirming ? this.bulk(removable, false) : this.askToConfirm(pending));
+    actions.append(add, remove);
+    return actions;
+  }
+
+  askToConfirm(key) {
+    this.confirming = key;
+    this.renderRows();
+    setTimeout(() => {
+      if (this.confirming !== key) return;
+      this.confirming = null;
+      this.renderRows();
+    }, CONFIRM_WINDOW_MS);
   }
 
   renderAccounts() {
@@ -164,10 +220,13 @@ class MyDashPanel extends HTMLElement {
     this.shadowRoot.querySelector('#reason').hidden = !full;
     const rows = this.shadowRoot.querySelector('#rows');
     rows.replaceChildren();
-    const visible = this.devices.filter(device => `${device.name} ${device.area} ${device.entity_id}`.toLowerCase().includes(this.query));
+    const visible = shownDevices(this.devices, this.query, this.show);
+    this.shadowRoot.querySelector('#all-actions').replaceChildren(this.textElement('span', 'Every device shown:'), this.bulkButtons('*', visible));
     for (const section of deviceSections(visible, this.sort)) {
-      if (!section.devices.length) continue;
-      rows.append(this.textElement('h2', section.title));
+      const head = document.createElement('div');
+      head.className = 'section-head';
+      head.append(this.textElement('h2', section.title), this.bulkButtons(section.title, section.devices));
+      rows.append(head);
       for (const device of section.devices) rows.append(this.deviceRow(device, full));
     }
     if (!visible.length) rows.append(this.textElement('p', 'No devices found.'));
