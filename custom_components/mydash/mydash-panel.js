@@ -24,6 +24,71 @@ function shownDevices(devices, query, show) {
   return devices.filter(device => SHOW_FILTERS[show](device)
     && `${device.name} ${device.area} ${device.entity_id}`.toLowerCase().includes(query));
 }
+// Home Assistant's own components when it has loaded them, so the page looks like the rest of the app;
+// it loads some only on demand, so each control falls back to a plain element drawn with its colors.
+function haElement(tags, fallback) {
+  const tag = tags.find(name => customElements.get(name)) || fallback;
+  return document.createElement(tag);
+}
+
+function haButton(text) {
+  const button = haElement(['ha-button'], 'button');
+  button.textContent = text;
+  button.setAttribute('appearance', 'plain');
+  button.setAttribute('size', 'small');
+  return button;
+}
+
+function haSwitch(label) {
+  const toggle = haElement(['ha-switch'], 'input');
+  if (toggle.tagName === 'INPUT') {
+    toggle.type = 'checkbox';
+    toggle.className = 'switch';
+    toggle.setAttribute('role', 'switch');
+  }
+  toggle.setAttribute('aria-label', label);
+  return toggle;
+}
+
+// ha-select reports a choice with a "selected" event; a plain select with "change".
+function haSelect(label, choices, value, onChange, ariaLabel = label) {
+  const select = haElement(['ha-select'], 'select');
+  select.setAttribute('aria-label', ariaLabel);
+  if (select.tagName === 'SELECT') {
+    for (const [choice, text] of choices) {
+      const option = document.createElement('option');
+      option.textContent = text;
+      option.value = choice;
+      select.append(option);
+    }
+    select.value = value;
+    select.addEventListener('change', () => onChange(select.value));
+    const field = document.createElement('label');
+    field.className = 'field';
+    field.append(document.createTextNode(label), select);
+    return { field, select };
+  }
+  select.label = label;
+  select.options = choices.map(([choice, text]) => ({ value: choice, label: text }));
+  select.value = value;
+  // ha-select only reports the pick; it shows it once told to.
+  select.addEventListener('selected', event => {
+    select.value = event.detail.value;
+    onChange(event.detail.value);
+  });
+  return { field: select, select };
+}
+
+function haSearch(onInput) {
+  const search = haElement(['ha-input-search', 'ha-input'], 'input');
+  search.id = 'search';
+  search.setAttribute('placeholder', 'Search by name or area');
+  search.setAttribute('aria-label', 'Search devices');
+  search.setAttribute('appearance', 'outlined');
+  if (search.tagName === 'INPUT') search.type = 'search';
+  search.addEventListener('input', () => onInput(search.value || ''));
+  return search;
+}
 
 class MyDashPanel extends HTMLElement {
   constructor() {
@@ -44,51 +109,65 @@ class MyDashPanel extends HTMLElement {
     this.saveError = '';
     this.shadowRoot.innerHTML = `
       <style>
-        :host { display:block; height:100%; overflow:auto; color:var(--primary-text-color); background:var(--primary-background-color); font-family:var(--paper-font-body1_-_font-family, sans-serif); }
-        header { display:flex; align-items:center; gap:16px; padding:12px 20px; border-bottom:1px solid var(--divider-color); }
-        h1 { font-size:22px; margin:0; } main { max-width:960px; margin:auto; padding:24px; }
-        .toolbar { display:flex; flex-wrap:wrap; align-items:end; gap:16px; margin:20px 0; }
-        .search { flex:1; min-width:180px; } input[type=search] { width:100%; }
-        input, select, button { font:inherit; color:var(--primary-text-color); background:var(--card-background-color); padding:10px; border:1px solid var(--divider-color); border-radius:6px; }
-        /* Drawn like Home Assistant's own switches; still a checkbox underneath, so keyboard and screen readers work. */
+        /* ha-panel-custom already pads custom pages by the phone's top inset, and the top bar adds it again. */
+        :host { display:block; margin-top:calc(-1 * var(--safe-area-inset-top, 0px)); height:calc(100% + var(--safe-area-inset-top, 0px)); color:var(--primary-text-color); background:var(--primary-background-color); font-family:var(--ha-font-family-body, var(--paper-font-body1_-_font-family, sans-serif)); font-size:var(--ha-font-size-m, 14px); }
+        main { max-width:1040px; margin:0 auto; padding:16px; box-sizing:border-box; }
+        .intro { color:var(--secondary-text-color); margin:0 0 16px; }
+        .toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:12px; margin-bottom:16px; }
+        #search { flex:1 1 240px; }
+        input, select, button { font:inherit; color:var(--primary-text-color); background:var(--card-background-color); padding:8px 12px; border:1px solid var(--divider-color); border-radius:var(--ha-border-radius-md, 8px); }
+        button { cursor:pointer; color:var(--primary-color); border-color:transparent; background:none; font-weight:var(--ha-font-weight-medium, 500); }
+        .field { display:grid; gap:4px; color:var(--secondary-text-color); font-size:var(--ha-font-size-s, 12px); }
+        /* Drawn like Home Assistant's switch when its own is not loaded; still a checkbox, so keyboard and screen readers work. */
         input.switch { appearance:none; position:relative; width:36px; height:14px; padding:0; margin:0 4px; border:0; border-radius:7px; cursor:pointer; background:var(--switch-unchecked-track-color, var(--disabled-text-color)); transition:background .15s; }
         input.switch::before { content:''; position:absolute; top:-3px; left:-4px; width:20px; height:20px; border-radius:50%; background:var(--switch-unchecked-button-color, #fafafa); box-shadow:0 1px 3px rgba(0,0,0,.4); transition:transform .15s, background .15s; }
         input.switch:checked { background:var(--switch-checked-track-color, var(--primary-color)); }
         input.switch:checked::before { transform:translateX(24px); background:var(--switch-checked-button-color, var(--primary-color)); }
         input.switch:focus-visible { outline:2px solid var(--primary-color); outline-offset:4px; }
-        input.switch:disabled { cursor:default; }
-        label { display:flex; align-items:center; gap:8px; } .field { display:grid; gap:6px; }
-        article { display:grid; grid-template-columns:minmax(0,1fr) auto 160px; align-items:center; gap:20px; padding:16px; background:var(--card-background-color); border:1px solid var(--divider-color); border-radius:10px; margin:10px 0; }
-        .name { font-weight:600; overflow-wrap:anywhere; } .area { opacity:.75; margin-top:4px; } h2 { font-size:18px; margin:24px 0 12px; }
-        a { color:var(--primary-color); } #error { color:var(--error-color, #c62828); } [hidden] { display:none!important; }
-        .section-head { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px; margin:24px 0 12px; } .section-head h2 { margin:0; }
-        .bulk { display:flex; gap:8px; } .bulk button { padding:6px 12px; }
-        #limit { line-height:1.6; } button { cursor:pointer; } :disabled { opacity:.55; }
-        @media(max-width:600px) { main { padding:16px; } article { grid-template-columns:1fr; gap:12px; } }
+        ha-card, .card { display:block; margin-bottom:16px; }
+        .card { background:var(--ha-card-background, var(--card-background-color)); border-radius:var(--ha-card-border-radius, 12px); border:1px solid var(--divider-color); }
+        .card-head { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; padding:12px 16px; }
+        .card-head h2 { font-size:var(--ha-font-size-l, 16px); font-weight:var(--ha-font-weight-medium, 500); margin:0; }
+        /* Lined up with each card's head, inside the card's border. */
+        #all-actions { padding:0 17px 8px; }
+        .bulk { display:flex; gap:4px; }
+        .row { display:grid; grid-template-columns:minmax(0,1fr) auto auto; align-items:center; gap:16px; padding:8px 16px; border-top:1px solid var(--divider-color); min-height:48px; }
+        .toggle { display:flex; align-items:center; gap:8px; color:var(--secondary-text-color); }
+        .name { overflow-wrap:anywhere; } .area, .type { color:var(--secondary-text-color); font-size:var(--ha-font-size-s, 12px); }
+        .type ha-select, .type select { min-width:130px; }
+        a { color:var(--primary-color); } #error { color:var(--error-color, #db4437); } [hidden] { display:none!important; }
+        #limit { line-height:1.6; } :disabled { opacity:.55; }
+        .empty { padding:16px; color:var(--secondary-text-color); }
+        @media(max-width:600px) { main { padding:8px; } #search { flex:1 1 100%; } .row .type { justify-self:start; } .type ha-select, .type select { min-width:0; width:160px; } .row { grid-template-columns:minmax(0,1fr) auto; gap:8px 12px; } .row .type { grid-column:1; grid-row:2; } .row .toggle { grid-column:2; grid-row:1 / span 2; } }
       </style>
-      <header><ha-menu-button></ha-menu-button><h1>MyDash</h1></header>
-      <main><p>Choose which devices Alexa can use and how they appear.</p>
+      <ha-top-app-bar-fixed><ha-menu-button slot="navigationIcon"></ha-menu-button><div slot="title">MyDash</div>
+      <main><p class="intro">Choose which devices Alexa can use and how they appear.</p>
         <div id="limit" hidden><span id="counter"></span> <span id="reason" hidden>Device limit reached.</span> <a href="https://app.mydash.casa/account/billing/plans" target="_blank" rel="noopener">View plans</a></div>
-        <div class="toolbar"><label class="field search">Search devices<input id="search" type="search" placeholder="Name or area"></label>
-        <label id="account-field" class="field" hidden>Account<select id="account"></select></label>
-        <label class="field">Show<select id="show"><option value="all">All</option><option value="in">In Alexa</option><option value="out">Not in Alexa</option></select></label>
-        <label class="field">Sort by<select id="sort"><option value="area">Area</option><option value="name">Name</option></select></label><button id="refresh">Refresh</button></div>
-        <p id="error" role="alert"></p><div id="all-actions" class="section-head"></div><div id="rows" aria-live="polite"></div>
-      </main>`;
-    this.shadowRoot.querySelector('#search').addEventListener('input', event => {
-      this.query = event.target.value.toLowerCase();
+        <div class="toolbar"></div>
+        <p id="error" role="alert"></p><div id="all-actions" class="card-head"></div><div id="rows" aria-live="polite"></div>
+      </main></ha-top-app-bar-fixed>`;
+    this.buildToolbar();
+  }
+
+  buildToolbar() {
+    const search = haSearch(text => {
+      this.query = text.toLowerCase();
       this.renderRows();
     });
-    this.shadowRoot.querySelector('#sort').addEventListener('change', event => {
-      this.sort = event.target.value;
+    this.accountField = document.createElement('span');
+    this.accountField.hidden = true;
+    const show = haSelect('Show', [['all', 'All'], ['in', 'In Alexa'], ['out', 'Not in Alexa']], this.show, value => {
+      this.show = value;
       this.renderRows();
     });
-    this.shadowRoot.querySelector('#show').addEventListener('change', event => {
-      this.show = event.target.value;
+    const sort = haSelect('Sort by', [['area', 'Area'], ['name', 'Name']], this.sort, value => {
+      this.sort = value;
       this.renderRows();
     });
-    this.shadowRoot.querySelector('#refresh').addEventListener('click', () => this.load());
-    this.shadowRoot.querySelector('#account').addEventListener('change', event => this.chooseAccount(event.target.value));
+    const refresh = haButton('Refresh');
+    refresh.id = 'refresh';
+    refresh.addEventListener('click', () => this.load());
+    this.shadowRoot.querySelector('.toolbar').append(search, this.accountField, show.field, sort.field, refresh);
   }
 
   set hass(value) {
@@ -98,9 +177,12 @@ class MyDashPanel extends HTMLElement {
     if (first) this.load();
   }
 
-  set narrow(value) { this.shadowRoot.querySelector('ha-menu-button').narrow = value; }
-  set panel(value) { this._panel = value; }
+  set narrow(value) {
+    this.shadowRoot.querySelector('ha-menu-button').narrow = value;
+    this.shadowRoot.querySelector('ha-top-app-bar-fixed').narrow = value;
+  }
 
+  set panel(value) { this._panel = value; }
   connectedCallback() {
     this.timer = setInterval(() => this.load(), 15000);
     if (this._hass) this.load();
@@ -109,7 +191,8 @@ class MyDashPanel extends HTMLElement {
   disconnectedCallback() { clearInterval(this.timer); }
 
   // Each load is numbered so a slower, older answer never overwrites a newer one (a poll racing a save).
-  async load() {
+  // A poll that brings nothing new leaves the rows alone: redrawing them closes a menu the owner has open.
+  async load({ redraw = false } = {}) {
     if (!this._hass) return;
     const load = ++this.loads;
     try {
@@ -124,9 +207,18 @@ class MyDashPanel extends HTMLElement {
     } catch (error) {
       this.loadError = error.message || 'Could not load devices. Try Refresh.';
     } finally {
-      this.renderAccounts();
-      this.renderRows();
+      this.drawIfChanged(redraw);
     }
+  }
+
+  drawIfChanged(redraw) {
+    if (!redraw && this.snapshot() === this.shown) return;
+    this.renderAccounts();
+    this.renderRows();
+  }
+
+  snapshot() {
+    return JSON.stringify([this.devices, this.limit, this.exposedCount, this.entryId, this.entries, this.loadError]);
   }
 
   // The previous account's rows go at once, so no click can reach the wrong account while the new list loads.
@@ -164,7 +256,8 @@ class MyDashPanel extends HTMLElement {
     } finally {
       this.saving = false;
     }
-    await this.load();
+    // Always redrawn: the controls were disabled while saving, even if the list comes back the same.
+    await this.load({ redraw: true });
   }
 
   // "Add all" and "Remove all" for a room, or for every device shown; removing asks for a second click,
@@ -174,14 +267,14 @@ class MyDashPanel extends HTMLElement {
     actions.className = 'bulk';
     const addable = devices.filter(device => device.available && !device.exposed).map(device => device.entity_id);
     const removable = devices.filter(device => device.exposed).map(device => device.entity_id);
-    const add = this.textElement('button', 'Add all');
+    const add = haButton('Add all');
     add.disabled = this.saving || !addable.length;
     add.addEventListener('click', () => this.bulk(addable, true));
     // The pending removal is bound to the account and the exact devices it names, so a new account, search,
     // filter or refreshed list never inherits it.
     const pending = `${this.entryId}|${key}|${removable.join(',')}`;
     const confirming = this.confirming === pending;
-    const remove = this.textElement('button', confirming ? `Confirm: remove ${removable.length}` : 'Remove all');
+    const remove = haButton(confirming ? `Confirm: remove ${removable.length}` : 'Remove all');
     remove.disabled = this.saving || !removable.length;
     remove.addEventListener('click', () => confirming ? this.bulk(removable, false) : this.askToConfirm(pending));
     actions.append(add, remove);
@@ -199,19 +292,17 @@ class MyDashPanel extends HTMLElement {
   }
 
   renderAccounts() {
-    const field = this.shadowRoot.querySelector('#account-field');
-    field.hidden = this.entries.length < 2;
-    if (field.hidden) return;
-    const select = this.shadowRoot.querySelector('#account');
-    select.replaceChildren(...this.entries.map(entry => {
-      const option = this.textElement('option', entry.title);
-      option.value = entry.entry_id;
-      return option;
-    }));
-    select.value = this.entryId;
+    this.accountField.hidden = this.entries.length < 2;
+    if (this.accountField.hidden) return;
+    const choices = this.entries.map(entry => [entry.entry_id, entry.title]);
+    const account = haSelect('Account', choices, this.entryId, value => this.chooseAccount(value));
+    account.select.id = 'account';
+    this.accountField.replaceChildren(account.field);
   }
 
+  // Every draw records what it drew, whichever path called it, so a later load compares against the screen.
   renderRows() {
+    this.shown = this.snapshot();
     this.shadowRoot.querySelector('#error').textContent = this.saveError || this.loadError;
     const limited = this.limit !== null;
     const full = limited && this.exposedCount >= this.limit;
@@ -221,15 +312,20 @@ class MyDashPanel extends HTMLElement {
     const rows = this.shadowRoot.querySelector('#rows');
     rows.replaceChildren();
     const visible = shownDevices(this.devices, this.query, this.show);
-    this.shadowRoot.querySelector('#all-actions').replaceChildren(this.textElement('span', 'Every device shown:'), this.bulkButtons('*', visible));
-    for (const section of deviceSections(visible, this.sort)) {
-      const head = document.createElement('div');
-      head.className = 'section-head';
-      head.append(this.textElement('h2', section.title), this.bulkButtons(section.title, section.devices));
-      rows.append(head);
-      for (const device of section.devices) rows.append(this.deviceRow(device, full));
-    }
+    this.shadowRoot.querySelector('#all-actions').replaceChildren(this.textElement('span', 'Every device shown'), this.bulkButtons('*', visible));
+    for (const section of deviceSections(visible, this.sort)) rows.append(this.sectionCard(section, full));
     if (!visible.length) rows.append(this.textElement('p', 'No devices found.'));
+  }
+
+  // One card per room, as Home Assistant's settings pages group their rows.
+  sectionCard(section, full) {
+    const card = haElement(['ha-card'], 'div');
+    if (card.tagName === 'DIV') card.className = 'card';
+    const head = document.createElement('div');
+    head.className = 'card-head';
+    head.append(this.textElement('h2', section.title), this.bulkButtons(section.title, section.devices));
+    card.append(head, ...section.devices.map(device => this.deviceRow(device, full)));
+    return card;
   }
 
   textElement(tag, text) {
@@ -239,47 +335,43 @@ class MyDashPanel extends HTMLElement {
   }
 
   deviceRow(device, full) {
-    const row = document.createElement('article');
+    const row = document.createElement('div');
+    row.className = 'row';
     const info = document.createElement('div');
     const name = this.textElement('div', device.name);
     name.className = 'name';
     const area = this.textElement('div', device.area || 'No area');
     area.className = 'area';
     info.append(name, area);
-    const toggleLabel = this.textElement('label', 'Alexa');
-    const toggle = document.createElement('input');
-    toggle.type = 'checkbox';
-    toggle.className = 'switch';
-    toggle.setAttribute('role', 'switch');
+    row.append(info, this.typeCell(device));
+    const toggle = haSwitch(`Alexa: ${device.name}`);
     toggle.checked = device.exposed;
     toggle.disabled = this.saving || (!device.exposed && full);
-    toggle.setAttribute('aria-label', `Alexa: ${device.name}`);
     toggle.title = !device.exposed && full ? 'Device limit reached. View plans to add more.' : '';
     toggle.addEventListener('change', () => this.update(device.entity_id, { exposed: toggle.checked }));
-    toggleLabel.append(toggle);
-    row.append(info, toggleLabel);
+    const toggleCell = document.createElement('label');
+    toggleCell.className = 'toggle';
+    toggleCell.append(this.textElement('span', 'Alexa'), toggle);
+    row.append(toggleCell);
+    return row;
+  }
+
+  typeCell(device) {
+    const cell = document.createElement('div');
+    cell.className = 'type';
     if (!device.available) {
-      row.append(this.textElement('span', 'No longer in Home Assistant'));
-      return row;
+      cell.textContent = 'No longer in Home Assistant';
+      return cell;
     }
     if (!device.types.length) {
-      row.append(this.textElement('span', typeLabel(device.type)));
-      return row;
+      cell.textContent = typeLabel(device.type);
+      return cell;
     }
-    const typeField = this.textElement('label', 'Type');
-    const select = document.createElement('select');
-    for (const type of device.types) {
-      const option = this.textElement('option', typeLabel(type));
-      option.value = type;
-      select.append(option);
-    }
-    select.value = device.type;
-    select.disabled = this.saving;
-    select.setAttribute('aria-label', `Type: ${device.name}`);
-    select.addEventListener('change', () => this.update(device.entity_id, { type: select.value }));
-    typeField.append(select);
-    row.append(typeField);
-    return row;
+    const choices = device.types.map(type => [type, typeLabel(type)]);
+    const type = haSelect('Type', choices, device.type, value => this.update(device.entity_id, { type: value }), `Type: ${device.name}`);
+    type.select.disabled = this.saving;
+    cell.append(type.field);
+    return cell;
   }
 }
 
