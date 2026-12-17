@@ -1,4 +1,4 @@
-"""Which switches Alexa should take for lights: its "turn on the lights" only switches devices of type Light."""
+"""Which devices Alexa takes for lights: its "turn on the lights" only switches devices of type Light."""
 import re
 
 from types import SimpleNamespace
@@ -36,11 +36,12 @@ def entity_name(hass: HomeAssistant, entity_id: str) -> str:
     return er.async_get_full_entity_name(hass, entry)
 
 
-TYPE_CHOICES = {'switch': ('LIGHT', 'SWITCH', 'SMARTPLUG')}
+# Lights choose too: some integrations (Govee's cloud) show smart plugs as lights.
+TYPE_CHOICES = {domain: ('LIGHT', 'SWITCH', 'SMARTPLUG') for domain in ('switch', 'light')}
 
 
 def default_type(hass: HomeAssistant, entity_id: str) -> str | None:
-    """The type a switch gets until the owner picks one; None while Home Assistant cannot name it yet."""
+    """The type a device gets until the owner picks one; None while Home Assistant cannot name it yet."""
     if entity_id in lights_by_name(hass, [entity_id]):
         return 'LIGHT'
     return home_assistant_type(hass, entity_id)
@@ -67,7 +68,8 @@ def migrate_types(hass, options):
     migrated = dict(options)
     chosen = dict(options.get(CONF_ALEXA_TYPES, {}))
     for entity_id in options.get(CONF_EXPOSED, []):
-        if entity_id.split('.')[0] not in TYPE_CHOICES or entity_id in chosen:
+        # Only switches had a type before 0.4.0; a light's default is always Light, so there is nothing to freeze.
+        if not entity_id.startswith('switch.') or entity_id in chosen:
             continue
         category = _legacy_type(hass, options, entity_id)
         if category is not None:
