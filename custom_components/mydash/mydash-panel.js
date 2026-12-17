@@ -131,14 +131,15 @@ class MyDashPanel extends HTMLElement {
         /* Lined up with each card's head, inside the card's border. */
         #all-actions { padding:0 17px 8px; }
         .bulk { display:flex; gap:4px; }
-        .row { display:grid; grid-template-columns:minmax(0,1fr) auto auto; align-items:center; gap:16px; padding:8px 16px; border-top:1px solid var(--divider-color); min-height:48px; }
+        .row { display:grid; grid-template-columns:minmax(0,1fr) auto auto; align-items:center; gap:16px; padding:8px 16px; border-top:1px solid var(--divider-color); min-height:56px; }
         .toggle { display:flex; align-items:center; gap:8px; color:var(--secondary-text-color); }
-        .name { overflow-wrap:anywhere; } .area, .type { color:var(--secondary-text-color); font-size:var(--ha-font-size-s, 12px); }
+        /* One line per device, as tall as a type select, so every row matches; the full name shows on hover. */
+        .name, .area { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; } .area, .type { color:var(--secondary-text-color); font-size:var(--ha-font-size-s, 12px); }
         .type ha-select, .type select { min-width:130px; }
         a { color:var(--primary-color); } #error { color:var(--error-color, #db4437); } [hidden] { display:none!important; }
         #limit { line-height:1.6; } :disabled { opacity:.55; }
         .empty { padding:16px; color:var(--secondary-text-color); }
-        @media(max-width:600px) { main { padding:8px; } #search { flex:1 1 100%; } .row .type { justify-self:start; } .type ha-select, .type select { min-width:0; width:160px; } .row { grid-template-columns:minmax(0,1fr) auto; gap:8px 12px; } .row .type { grid-column:1; grid-row:2; } .row .toggle { grid-column:2; grid-row:1 / span 2; } }
+        @media(max-width:600px) { main { padding:8px; } #search { flex:1 1 100%; } .row { gap:8px; } .type ha-select, .type select { min-width:0; width:112px; } }
       </style>
       <ha-top-app-bar-fixed><ha-menu-button slot="navigationIcon"></ha-menu-button><div slot="title">MyDash</div>
       <main><p class="intro">Choose which devices Alexa can use and how they appear.</p>
@@ -340,6 +341,7 @@ class MyDashPanel extends HTMLElement {
     const info = document.createElement('div');
     const name = this.textElement('div', device.name);
     name.className = 'name';
+    name.title = device.name;
     const area = this.textElement('div', device.area || 'No area');
     area.className = 'area';
     info.append(name, area);
