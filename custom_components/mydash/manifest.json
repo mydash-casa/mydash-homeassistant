@@ -8,6 +8,7 @@
   "dependencies": [
     "alexa",
     "frontend",
+    "google_assistant",
     "http",
     "network",
     "panel_custom",
@@ -18,5 +19,5 @@
   "iot_class": "cloud_push",
   "issue_tracker": "https://github.com/mydash-casa/mydash-homeassistant/issues",
   "requirements": [],
-  "version": "0.4.7"
+  "version": "0.5.0"
 }

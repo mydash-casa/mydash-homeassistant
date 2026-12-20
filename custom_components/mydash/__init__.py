@@ -1,4 +1,4 @@
-"""MyDash Casa: Alexa reaches this home through an outbound connection, so no token or port leaves the house."""
+"""MyDash Casa: Alexa and Google reach this home through an outbound connection, so no token or port leaves the house."""
 import asyncio
 import logging
 from dataclasses import dataclass
@@ -15,6 +15,7 @@ from . import const
 from .alexa_types import migrate_types
 from .devices import async_setup_panel, remove_panel
 from .alexa_config import MyDashAlexaConfig, async_handle_directive
+from .google_config import MyDashGoogleConfig, async_handle_google_intent
 from .connection import PlatformConnection
 from .identity import CONF_HOME_PRIVATE_KEY, async_home_identity
 from .remote import RemoteRelay
@@ -44,9 +45,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: MyDashConfigEntry) -> bo
         integration_token=entry.data[const.CONF_TOKEN], identity=identity, alexa_types=options[const.CONF_ALEXA_TYPES],
     )
     await alexa_config.async_initialize()
+    # One list of chosen entities serves both assistants.
+    google_config = MyDashGoogleConfig(hass, exposed=exposed, agent_user_id=entry.data[const.CONF_HOME_ID])
 
     async def handle(directive: dict) -> dict:
         return await async_handle_directive(hass, alexa_config, directive)
+
+    async def handle_google(intent: dict) -> dict:
+        return await async_handle_google_intent(hass, google_config, intent)
 
     @callback
     def token_refused() -> None:
@@ -54,6 +60,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: MyDashConfigEntry) -> bo
 
     async def options_changed(hass: HomeAssistant, changed: ConfigEntry) -> None:
         await alexa_config.async_update_exposed(set(changed.options.get(const.CONF_EXPOSED, [])), dict(changed.options.get(const.CONF_ALEXA_TYPES, {})))
+        await google_config.async_update_exposed(set(changed.options.get(const.CONF_EXPOSED, [])))
         nonlocal remote_enabled
         enabled = changed.options.get(const.CONF_REMOTE_ACCESS, False)
         if enabled == remote_enabled:
@@ -77,7 +84,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: MyDashConfigEntry) -> bo
     connection = PlatformConnection(async_get_clientsession(hass), f"{const.PLATFORM_URL}/integration/connect",
                                     entry.data[const.CONF_TOKEN], handle, token_refused, identity=identity,
                                     on_connected=alexa_config.async_connected, on_remote_disabled=remote_disabled,
-                                    on_remote_enable=remote_enable)
+                                    on_remote_enable=remote_enable, handle_google=handle_google)
     remote_enabled = entry.options.get(const.CONF_REMOTE_ACCESS, False)
     await configure_remote(hass, entry, connection)
     alexa_config._publish_endpoints = connection.set_alexa_endpoints

@@ -24,6 +24,8 @@ HEARTBEAT_SECONDS = 30.0
 ALEXA_READY_FALLBACK_SECONDS = 10.0
 
 DirectiveHandler = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
+# Frames the platform relays from an assistant; each is answered on a "response" frame with the same id.
+ASSISTANT_FRAMES = {"directive": "directive", "google_intent": "intent"}
 
 
 class TokenRefused(Exception):
@@ -34,7 +36,7 @@ class PlatformConnection:
     """Keeps the socket open, reconnecting with backoff, until stopped or the token is refused."""
 
     def __init__(self, session: aiohttp.ClientSession, url: str, token: str, handle: DirectiveHandler,
-                 on_token_refused: Callable[[], None], *, instance_id: str = "", identity: HomeIdentity | None = None, on_connected: Callable[[], None] | None = None, on_remote_disabled: Callable[[], Awaitable[None]] | None = None, on_remote_enable: Callable[[], Awaitable[None]] | None = None) -> None:
+                 on_token_refused: Callable[[], None], *, instance_id: str = "", identity: HomeIdentity | None = None, on_connected: Callable[[], None] | None = None, on_remote_disabled: Callable[[], Awaitable[None]] | None = None, on_remote_enable: Callable[[], Awaitable[None]] | None = None, handle_google: DirectiveHandler | None = None) -> None:
         self.alexa_limit: int | None = None
         self._session = session
         self._url = url
@@ -49,6 +51,7 @@ class PlatformConnection:
         self._alexa_connection_ready = False
         self._alexa_ready_timer: asyncio.TimerHandle | None = None
         self._handle = handle
+        self._handle_google = handle_google
         self._on_token_refused = on_token_refused
         self._socket: aiohttp.ClientWebSocketResponse | None = None
         self._stopped = False
@@ -254,7 +257,7 @@ class PlatformConnection:
                 if envelope.get("type") == "alexa_endpoints_ready":
                     self._alexa_snapshot_ready(envelope)
                     continue
-                if envelope.get("type") != "directive":
+                if envelope.get("type") not in ASSISTANT_FRAMES:
                     self._queue_remote(envelope, socket)
                     await asyncio.sleep(0)
                     continue
@@ -400,14 +403,15 @@ class PlatformConnection:
             envelope = json.loads(text)
         except ValueError:
             return
-        if not isinstance(envelope, dict) or envelope.get("type") != "directive" or not isinstance(envelope.get("id"), str):
+        if not isinstance(envelope, dict) or envelope.get("type") not in ASSISTANT_FRAMES or not isinstance(envelope.get("id"), str):
             return
-        directive = envelope.get("directive") or {}
+        message = envelope.get(ASSISTANT_FRAMES[envelope["type"]]) or {}
+        handle, failed = (self._handle_google, google_error) if envelope["type"] == "google_intent" else (self._handle, internal_error)
         try:
-            response = await self._handle(directive)
+            response = await handle(message)
         except Exception as error:
             _LOGGER.error("Directive failed: %s", type(error).__name__)
-            response = internal_error(directive)
+            response = failed(message)
         socket = socket or self._socket
         if socket is None:
             return
@@ -419,6 +423,10 @@ class PlatformConnection:
 
 def as_record(value: Any) -> dict:
     return value if isinstance(value, dict) else {}
+
+
+def google_error(message: Any) -> dict:
+    return {"requestId": as_record(message).get("requestId"), "payload": {"errorCode": "protocolError"}}
 
 
 def internal_error(message: Any) -> dict:
