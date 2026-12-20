@@ -84,12 +84,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: MyDashConfigEntry) -> bo
     connection = PlatformConnection(async_get_clientsession(hass), f"{const.PLATFORM_URL}/integration/connect",
                                     entry.data[const.CONF_TOKEN], handle, token_refused, identity=identity,
                                     on_connected=alexa_config.async_connected, on_remote_disabled=remote_disabled,
-                                    on_remote_enable=remote_enable, handle_google=handle_google)
+                                    on_remote_enable=remote_enable, handle_google=handle_google,
+                                    on_google_refresh=google_config.async_list_changed)
     remote_enabled = entry.options.get(const.CONF_REMOTE_ACCESS, False)
     await configure_remote(hass, entry, connection)
     alexa_config._publish_endpoints = connection.set_alexa_endpoints
     await alexa_config.async_publish_endpoints()
     await alexa_config.async_start_reporting()
+    google_config.send = connection.send_google
+    google_config.async_enable_report_state()
+    entry.async_on_unload(google_config.async_stop_listening)
     entry.runtime_data = MyDashRuntime(connection, alexa_config)
     await async_setup_panel(hass, entry)
     entry.async_on_unload(entry.add_update_listener(options_changed))

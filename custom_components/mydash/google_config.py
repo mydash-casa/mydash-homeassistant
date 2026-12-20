@@ -4,13 +4,15 @@ Following homeassistant/components/cloud/google_config.py: a config object decid
 async_handle_message does the rest. Google sees the same entities chosen for Alexa: there is one list.
 """
 import copy
-from collections.abc import Collection
+from collections.abc import Awaitable, Callable, Collection
+from http import HTTPStatus
 from typing import Any
 
 from homeassistant.components.google_assistant import SOURCE_CLOUD
 from homeassistant.components.google_assistant.helpers import AbstractConfig
 from homeassistant.components.google_assistant.smart_home import async_handle_message
-from homeassistant.core import HomeAssistant, State, callback
+from homeassistant.core import Event, HomeAssistant, State, callback
+from homeassistant.helpers import entity_registry as er
 
 
 class MyDashGoogleConfig(AbstractConfig):
@@ -21,9 +23,35 @@ class MyDashGoogleConfig(AbstractConfig):
         self._exposed = set(exposed)
         # The platform keys Google's home graph on the MyDash account; this id only names the home's side of it.
         self.agent_user_id = agent_user_id
+        # Replaced by the platform connection's sender; state reports and sync requests go up the home's connection.
+        self.send: Callable[[dict], Awaitable[None]] = _drop
+        self._unsub_registry = hass.bus.async_listen(er.EVENT_ENTITY_REGISTRY_UPDATED, self._registry_updated)
 
     async def async_update_exposed(self, exposed: set[str]) -> None:
+        changed = set(exposed) != self._exposed
         self._exposed = set(exposed)
+        if changed:
+            self.async_list_changed()
+
+    @callback
+    def _registry_updated(self, event: Event[er.EventEntityRegistryUpdatedData]) -> None:
+        # A rename, a new area or an entity created late changes what Google knows, so it needs the list again.
+        if self.should_expose(event.data["entity_id"]):
+            self.async_list_changed()
+
+    @callback
+    def async_list_changed(self) -> None:
+        self.async_schedule_google_sync_all()
+        # Home Assistant's reporter follows changes only if its first report found an entity, so a list that was
+        # empty (or not loaded yet) then would never report: restarting runs that first report again.
+        if self._unsub_report_state is not None:
+            self.async_disable_report_state()
+            self.async_enable_report_state()
+
+    @callback
+    def async_stop_listening(self) -> None:
+        self._unsub_registry()
+        self.async_disable_report_state()
 
     @property
     def enabled(self) -> bool:
@@ -40,8 +68,8 @@ class MyDashGoogleConfig(AbstractConfig):
 
     @property
     def should_report_state(self) -> bool:
-        # State reports go through the platform's home graph credentials, which this integration never holds.
-        return False
+        # Reports go up the home's connection; the platform holds the HomeGraph credentials and tells Google.
+        return True
 
     def get_local_user_id(self, webhook_id: Any) -> None:
         return None
@@ -64,12 +92,16 @@ class MyDashGoogleConfig(AbstractConfig):
         # Home Assistant Cloud's default: opening locks, garage doors and alarms needs a PIN, and none is set.
         return True
 
-    async def async_report_state(self, message: dict[str, Any], agent_user_id: str, event_id: str | None = None) -> None:
-        return None
+    async def async_report_state(self, message: dict[str, Any], agent_user_id: str, event_id: str | None = None) -> HTTPStatus:
+        # Event notifications (doorbells) carry no states and are not relayed: Google still hears the state change.
+        states = message.get("devices", {}).get("states")
+        if states:
+            await self.send({"type": "google_report_state", "states": states})
+        return HTTPStatus.OK
 
     async def _async_request_sync_devices(self, agent_user_id: str) -> int:
-        # Google asks for the device list itself after linking; pushing a new list needs the platform (not yet built).
-        return 204
+        await self.send({"type": "google_request_sync"})
+        return HTTPStatus.OK
 
     async def async_connect_agent_user(self, agent_user_id: str) -> None:
         return None
@@ -79,7 +111,12 @@ class MyDashGoogleConfig(AbstractConfig):
 
     @callback
     def async_get_agent_users(self) -> Collection[str]:
-        return ()
+        # The platform drops reports for accounts that never linked Google, so the home always has its one user.
+        return (self.agent_user_id,)
+
+
+async def _drop(frame: dict) -> None:
+    return None
 
 
 NOT_FOUND = {"status": "ERROR", "errorCode": "deviceNotFound"}

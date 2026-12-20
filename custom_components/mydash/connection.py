@@ -36,8 +36,9 @@ class PlatformConnection:
     """Keeps the socket open, reconnecting with backoff, until stopped or the token is refused."""
 
     def __init__(self, session: aiohttp.ClientSession, url: str, token: str, handle: DirectiveHandler,
-                 on_token_refused: Callable[[], None], *, instance_id: str = "", identity: HomeIdentity | None = None, on_connected: Callable[[], None] | None = None, on_remote_disabled: Callable[[], Awaitable[None]] | None = None, on_remote_enable: Callable[[], Awaitable[None]] | None = None, handle_google: DirectiveHandler | None = None) -> None:
+                 on_token_refused: Callable[[], None], *, instance_id: str = "", identity: HomeIdentity | None = None, on_connected: Callable[[], None] | None = None, on_remote_disabled: Callable[[], Awaitable[None]] | None = None, on_remote_enable: Callable[[], Awaitable[None]] | None = None, handle_google: DirectiveHandler | None = None, on_google_refresh: Callable[[], None] | None = None) -> None:
         self.alexa_limit: int | None = None
+        self._on_google_refresh = on_google_refresh or (lambda: None)
         self._session = session
         self._url = url
         self._token = token
@@ -216,6 +217,8 @@ class PlatformConnection:
             raise
         _LOGGER.info("Connected to MyDash Casa")
         socket = self._socket
+        # Google frames are dropped while disconnected, so each connection resends the list and the states.
+        self._on_google_refresh()
         try:
             self._queue_remote({"type": "publish_remote_status", "id": "status"}, socket)
             await asyncio.sleep(0)
@@ -284,6 +287,18 @@ class PlatformConnection:
         limit = envelope["limit"]
         if limit is None or (type(limit) is int and limit >= 0):
             self.alexa_limit = limit
+            # A new plan changes which devices Google may see.
+            self._on_google_refresh()
+
+    async def send_google(self, frame: dict) -> None:
+        """State reports and sync requests are advisory: without a connection Google asks again on its own."""
+        socket = self._socket
+        if socket is None:
+            return
+        try:
+            await self._send(socket, frame)
+        except Exception as error:
+            _LOGGER.debug("Google report failed: %s", type(error).__name__)
 
     def _alexa_snapshot_ready(self, envelope) -> None:
         # Exposure changes have their own delta reports; only reconnect needs a full resync.
