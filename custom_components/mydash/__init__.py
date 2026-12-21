@@ -47,6 +47,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: MyDashConfigEntry) -> bo
     await alexa_config.async_initialize()
     # One list of chosen entities serves both assistants.
     google_config = MyDashGoogleConfig(hass, exposed=exposed, agent_user_id=entry.data[const.CONF_HOME_ID])
+    google_config.update_secure_devices_pin(entry.options.get(const.CONF_GOOGLE_PIN))
 
     async def handle(directive: dict) -> dict:
         return await async_handle_directive(hass, alexa_config, directive)
@@ -61,6 +62,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: MyDashConfigEntry) -> bo
     async def options_changed(hass: HomeAssistant, changed: ConfigEntry) -> None:
         await alexa_config.async_update_exposed(set(changed.options.get(const.CONF_EXPOSED, [])), dict(changed.options.get(const.CONF_ALEXA_TYPES, {})))
         await google_config.async_update_exposed(set(changed.options.get(const.CONF_EXPOSED, [])))
+        google_config.update_secure_devices_pin(changed.options.get(const.CONF_GOOGLE_PIN))
         nonlocal remote_enabled
         enabled = changed.options.get(const.CONF_REMOTE_ACCESS, False)
         if enabled == remote_enabled:

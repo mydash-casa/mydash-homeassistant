@@ -4,13 +4,17 @@ Following homeassistant/components/cloud/google_config.py: a config object decid
 async_handle_message does the rest. Google sees the same entities chosen for Alexa: there is one list.
 """
 import copy
+import itertools
 from collections.abc import Awaitable, Callable, Collection
 from http import HTTPStatus
+from types import SimpleNamespace
 from typing import Any
 
 from homeassistant.components.google_assistant import SOURCE_CLOUD
 from homeassistant.components.google_assistant.helpers import AbstractConfig
+from homeassistant.components.google_assistant.error import SmartHomeError
 from homeassistant.components.google_assistant.smart_home import async_handle_message
+from homeassistant.components.google_assistant.trait import OpenCloseTrait, _verify_pin_challenge
 from homeassistant.core import Event, HomeAssistant, State, callback
 from homeassistant.helpers import entity_registry as er
 
@@ -21,6 +25,7 @@ class MyDashGoogleConfig(AbstractConfig):
     def __init__(self, hass: HomeAssistant, exposed: set[str], agent_user_id: str) -> None:
         super().__init__(hass)
         self._exposed = set(exposed)
+        self._secure_devices_pin: str | None = None
         # The platform keys Google's home graph on the MyDash account; this id only names the home's side of it.
         self.agent_user_id = agent_user_id
         # Replaced by the platform connection's sender; state reports and sync requests go up the home's connection.
@@ -63,8 +68,11 @@ class MyDashGoogleConfig(AbstractConfig):
 
     @property
     def secure_devices_pin(self) -> str | None:
-        # No PIN, so with should_2fa Google can lock or close secure devices but never unlock, open or disarm them.
-        return None
+        # Without the owner's PIN, Google can lock or close secure devices but never unlock, open or disarm them.
+        return self._secure_devices_pin
+
+    def update_secure_devices_pin(self, pin: str | None) -> None:
+        self._secure_devices_pin = pin or None
 
     @property
     def should_report_state(self) -> bool:
@@ -130,8 +138,66 @@ async def async_handle_google_intent(hass: HomeAssistant, config: MyDashGoogleCo
     and answered as unknown devices.
     """
     hidden = _hidden_ids(config, message)
-    answer = await async_handle_message(hass, config, config.agent_user_id, None, _without(message, hidden), SOURCE_CLOUD)
-    return _with_not_found(answer, message, hidden)
+    shown = _without(message, hidden)
+    # Only shown devices are asked for a PIN: a question about a hidden one would tell Google it exists.
+    refused = _closings_refused_without_pin(hass, config, shown)
+    kept = _without(shown, set(refused))
+    answer = await async_handle_message(hass, config, config.agent_user_id, None, kept, SOURCE_CLOUD)
+    return _with_refused(_with_not_found(answer, message, hidden), refused)
+
+
+def _executions(message: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+    """Every (device, execution) pair of an EXECUTE, as Home Assistant's handler pairs them."""
+    pairs = []
+    for entry in _inputs(message):
+        payload = entry.get("payload") if isinstance(entry, dict) else None
+        commands = payload.get("commands") if isinstance(payload, dict) else None
+        for command in commands if isinstance(commands, list) else []:
+            if not isinstance(command, dict):
+                continue
+            devices = [device.get("id") for device in command.get("devices") or [] if isinstance(device, dict)]
+            executions = [execution for execution in command.get("execution") or [] if isinstance(execution, dict)]
+            pairs.extend((entity_id, execution) for entity_id, execution in itertools.product(devices, executions) if isinstance(entity_id, str))
+    return pairs
+
+
+def _closes(execution: dict[str, Any]) -> bool:
+    params = execution.get("params") or {}
+    if execution.get("command") == "action.devices.commands.OpenClose":
+        return params.get("openPercent") == 0
+    if execution.get("command") == "action.devices.commands.OpenCloseRelative":
+        return (params.get("openRelativePercent") or 0) < 0
+    return False
+
+
+def _closings_refused_without_pin(hass: HomeAssistant, config: MyDashGoogleConfig, message: dict[str, Any]) -> dict[str, dict]:
+    """Google certifies doors, garages and gates only if their PIN guards closing too; Home Assistant guards opening.
+
+    Only an owner who set a PIN gets the extra question: without one, closing stays as open as Home Assistant has it.
+    The check itself is Home Assistant's, so a missing or wrong PIN gets the same answer as when opening.
+    """
+    if not config.secure_devices_pin:
+        return {}
+    refused = {}
+    for entity_id, execution in _executions(message):
+        state = hass.states.get(entity_id)
+        if state is None or not _closes(execution):
+            continue
+        if state.attributes.get("device_class") not in OpenCloseTrait.COVER_2FA:
+            continue
+        try:
+            _verify_pin_challenge(SimpleNamespace(config=config), state, execution.get("challenge") or {})
+        except SmartHomeError as error:
+            refused[entity_id] = {"ids": [entity_id], "status": "ERROR", **error.to_response()}
+    return refused
+
+
+def _with_refused(answer: dict[str, Any], refused: dict[str, dict]) -> dict[str, Any]:
+    payload = answer.get("payload") if isinstance(answer, dict) else None
+    if not refused or not isinstance(payload, dict):
+        return answer
+    payload.setdefault("commands", []).extend(refused.values())
+    return answer
 
 
 def _inputs(message: dict[str, Any]) -> list[dict[str, Any]]:

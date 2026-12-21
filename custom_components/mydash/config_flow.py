@@ -9,9 +9,10 @@ from homeassistant.const import CONF_EMAIL, CONF_PASSWORD
 from homeassistant.core import callback
 from homeassistant.helpers.instance_id import async_get as async_get_instance_id
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.selector import TextSelector, TextSelectorConfig, TextSelectorType
 
 from .identity import CONF_HOME_PRIVATE_KEY, async_home_identity
-from .const import CONF_HOME_ID, CONF_REMOTE_ACCESS, CONF_TOKEN, DOMAIN, PANEL_PATH, PLATFORM_URL
+from .const import CONF_GOOGLE_PIN, CONF_HOME_ID, CONF_REMOTE_ACCESS, CONF_TOKEN, DOMAIN, PANEL_PATH, PLATFORM_URL
 
 LOGIN_SCHEMA = vol.Schema({vol.Required(CONF_EMAIL): str, vol.Required(CONF_PASSWORD): str})
 LOGIN_ERRORS = {401: "invalid_auth", 429: "too_many_attempts", 409: "instance_mismatch"}
@@ -115,13 +116,25 @@ class MyDashConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class MyDashOptionsFlow(OptionsFlow):
-    """Remote access stays in options; the sidebar owns Alexa choices."""
+    """Remote access and the Google PIN stay in options; the sidebar owns Alexa choices."""
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         if user_input is not None:
-            return self.async_create_entry(data={**self.config_entry.options,
-                CONF_REMOTE_ACCESS: user_input.get(CONF_REMOTE_ACCESS, False)})
-        schema = vol.Schema({vol.Optional(CONF_REMOTE_ACCESS,
-            default=self.config_entry.options.get(CONF_REMOTE_ACCESS, False)): bool})
+            return self.async_create_entry(data=self._options_from(user_input))
+        options = self.config_entry.options
+        schema = vol.Schema({
+            vol.Optional(CONF_REMOTE_ACCESS, default=options.get(CONF_REMOTE_ACCESS, False)): bool,
+            # A suggested value, not a default, so emptying the field clears the PIN instead of restoring it.
+            vol.Optional(CONF_GOOGLE_PIN, description={"suggested_value": options.get(CONF_GOOGLE_PIN)}):
+                TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD)),
+        })
         return self.async_show_form(step_id="init", data_schema=schema,
             description_placeholders={"devices_url": f"/{PANEL_PATH}"})
+
+    def _options_from(self, user_input: dict[str, Any]) -> dict[str, Any]:
+        options = {key: value for key, value in self.config_entry.options.items() if key != CONF_GOOGLE_PIN}
+        options[CONF_REMOTE_ACCESS] = user_input.get(CONF_REMOTE_ACCESS, False)
+        pin = (user_input.get(CONF_GOOGLE_PIN) or "").strip()
+        if not pin:
+            return options
+        return {**options, CONF_GOOGLE_PIN: pin}

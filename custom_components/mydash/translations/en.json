@@ -33,9 +33,13 @@
       "init": {
         "title": "MyDash Casa options",
         "data": {
-          "remote_access": "Remote access"
+          "remote_access": "Remote access",
+          "google_pin": "Google PIN"
         },
-        "description": "Choose which devices go to Alexa, and their type, on the [MyDash page]({devices_url})."
+        "description": "Choose which devices go to Alexa, and their type, on the [MyDash page]({devices_url}).",
+        "data_description": {
+          "google_pin": "Google asks for this code by voice before unlocking a lock or opening or closing a garage door. Leave it empty and Google can only lock and close them."
+        }
       }
     }
   },
