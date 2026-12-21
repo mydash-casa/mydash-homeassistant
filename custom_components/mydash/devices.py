@@ -25,10 +25,11 @@ def panel_version() -> str:
 async def async_setup_panel(hass, entry):
     data = hass.data.setdefault('mydash_panel', {})
     if not data.get('registered'):
+        # Claimed before the first await: accounts set up together on start would each register the same route.
+        data['registered'] = True
         await hass.http.async_register_static_paths([
             StaticPathConfig(PANEL_URL, str(PANEL_FILE), False)])
         register_commands(hass)
-        data['registered'] = True
     entries = data.setdefault('entries', set())
     already_visible = bool(entries)
     entries.add(entry.entry_id)
