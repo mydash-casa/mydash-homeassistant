@@ -143,7 +143,7 @@ async def async_handle_google_intent(hass: HomeAssistant, config: MyDashGoogleCo
     refused = _closings_refused_without_pin(hass, config, shown)
     kept = _without(shown, set(refused))
     answer = await async_handle_message(hass, config, config.agent_user_id, None, kept, SOURCE_CLOUD)
-    return _with_refused(_with_not_found(answer, message, hidden), refused)
+    return _with_query_status(_with_refused(_with_not_found(answer, message, hidden), refused))
 
 
 def _executions(message: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
@@ -229,6 +229,23 @@ def _without(message: dict[str, Any], hidden: set[str]) -> dict[str, Any]:
     for devices in _device_lists(trimmed):
         devices[:] = [device for device in devices if not (isinstance(device, dict) and device.get("id") in hidden)]
     return trimmed
+
+
+def _with_query_status(answer: dict[str, Any]) -> dict[str, Any]:
+    """Mark every online device of a QUERY answer as a success.
+
+    Google requires a per-device status. Home Assistant leaves it out, and Google tolerates that only when it asks
+    the house live: an answer it serves from its own cache then fails with function_not_supported. Offline devices
+    keep Home Assistant's answer, which Google's offline checks accept.
+    """
+    payload = answer.get("payload") if isinstance(answer, dict) else None
+    devices = payload.get("devices") if isinstance(payload, dict) else None
+    if not isinstance(devices, dict):
+        return answer
+    for device in devices.values():
+        if isinstance(device, dict) and device.get("online") is True:
+            device.setdefault("status", "SUCCESS")
+    return answer
 
 
 def _with_not_found(answer: dict[str, Any], message: dict[str, Any], hidden: set[str]) -> dict[str, Any]:
