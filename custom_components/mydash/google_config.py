@@ -14,7 +14,7 @@ from homeassistant.components.google_assistant import SOURCE_CLOUD
 from homeassistant.components.google_assistant.helpers import AbstractConfig
 from homeassistant.components.google_assistant.error import SmartHomeError
 from homeassistant.components.google_assistant.smart_home import async_handle_message
-from homeassistant.components.google_assistant.trait import OpenCloseTrait, _verify_pin_challenge
+from homeassistant.components.google_assistant.trait import FanSpeedTrait, OpenCloseTrait, _get_fan_speed, _verify_pin_challenge
 from homeassistant.core import Event, HomeAssistant, State, callback
 from homeassistant.helpers import entity_registry as er
 
@@ -104,7 +104,7 @@ class MyDashGoogleConfig(AbstractConfig):
         # Event notifications (doorbells) carry no states and are not relayed: Google still hears the state change.
         states = message.get("devices", {}).get("states")
         if states:
-            await self.send({"type": "google_report_state", "states": states})
+            await self.send({"type": "google_report_state", "states": _with_named_fan_speeds(self.hass, self, states)})
         return HTTPStatus.OK
 
     async def _async_request_sync_devices(self, agent_user_id: str) -> int:
@@ -128,6 +128,11 @@ async def _drop(frame: dict) -> None:
 
 
 NOT_FOUND = {"status": "ERROR", "errorCode": "deviceNotFound"}
+NOT_SUPPORTED = {"status": "ERROR", "errorCode": "notSupported"}
+
+# Google certifies a fan only if it lists named speeds, and Home Assistant leaves them out of fans set in percent.
+# These are Home Assistant's own names for a three-speed fan, so its Low, Medium and High words come with them.
+PERCENT_FAN_SPEEDS = ["1/3", "2/3", "3/3"]
 
 
 async def async_handle_google_intent(hass: HomeAssistant, config: MyDashGoogleConfig, message: dict[str, Any]) -> dict[str, Any]:
@@ -140,10 +145,10 @@ async def async_handle_google_intent(hass: HomeAssistant, config: MyDashGoogleCo
     hidden = _hidden_ids(config, message)
     shown = _without(message, hidden)
     # Only shown devices are asked for a PIN: a question about a hidden one would tell Google it exists.
-    refused = _closings_refused_without_pin(hass, config, shown)
-    kept = _without(shown, set(refused))
+    refused = {**_closings_refused_without_pin(hass, config, shown), **_unknown_fan_speeds(hass, config, shown)}
+    kept = _with_fan_percentages(hass, config, _without(shown, set(refused)))
     answer = await async_handle_message(hass, config, config.agent_user_id, None, kept, SOURCE_CLOUD)
-    return _with_query_status(_with_refused(_with_not_found(answer, message, hidden), refused))
+    return _with_query_status(_with_refused(_with_not_found(_with_fan_speeds(hass, config, answer), message, hidden), refused))
 
 
 def _executions(message: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
@@ -190,6 +195,97 @@ def _closings_refused_without_pin(hass: HomeAssistant, config: MyDashGoogleConfi
         except SmartHomeError as error:
             refused[entity_id] = {"ids": [entity_id], "status": "ERROR", **error.to_response()}
     return refused
+
+
+def _named_fan_speed(execution: dict[str, Any]) -> str | None:
+    if execution.get("command") != "action.devices.commands.SetFanSpeed":
+        return None
+    return (execution.get("params") or {}).get("fanSpeed")
+
+
+def _percent_fan_steps(hass: HomeAssistant, config: MyDashGoogleConfig, entity_id: str) -> int | None:
+    """How many speeds a fan set in percent really has; None for every other device."""
+    state = hass.states.get(entity_id)
+    if state is None or state.domain != "fan":
+        return None
+    # Home Assistant decides which fans are set in percent; asking it keeps this right if its limit changes.
+    if not FanSpeedTrait(hass, state, config).sync_attributes()["supportsFanSpeedPercent"]:
+        return None
+    return round(100 / (state.attributes.get("percentage_step") or 1.0))
+
+
+def _named_steps(steps: int) -> dict[str, int]:
+    """The fan's own step behind each name.
+
+    A fan moves to one of its steps and reports that one, so a fixed 33% on an eight-speed fan would come back as 37%
+    and read as Medium. Naming steps instead of percentages keeps what was asked and what is reported the same.
+    """
+    return {name: steps * position // len(PERCENT_FAN_SPEEDS) for position, name in enumerate(PERCENT_FAN_SPEEDS, 1)}
+
+
+def _unknown_fan_speeds(hass: HomeAssistant, config: MyDashGoogleConfig, message: dict[str, Any]) -> dict[str, dict]:
+    """Home Assistant would call the fan with no percentage at all and still answer that it worked."""
+    return {
+        entity_id: {"ids": [entity_id], **NOT_SUPPORTED}
+        for entity_id, execution in _executions(message)
+        if _named_fan_speed(execution) not in (None, *PERCENT_FAN_SPEEDS) and _percent_fan_steps(hass, config, entity_id)
+    }
+
+
+def _with_fan_percentages(hass: HomeAssistant, config: MyDashGoogleConfig, message: dict[str, Any]) -> dict[str, Any]:
+    """Add the percentage of each named speed Google sets on a fan set in percent.
+
+    One command can name several fans with different steps, so each device gets a command of its own first; Home
+    Assistant treats both forms alike.
+    """
+    if not any(_named_fan_speed(execution) and _percent_fan_steps(hass, config, entity_id) for entity_id, execution in _executions(message)):
+        return message
+    translated = copy.deepcopy(message)
+    for entry in _inputs(translated):
+        payload = entry["payload"]
+        payload["commands"] = [
+            {**copy.deepcopy(command), "devices": [device]} for command in payload["commands"] for device in command["devices"]]
+    for entity_id, execution in _executions(translated):
+        speed = _named_fan_speed(execution)
+        steps = _percent_fan_steps(hass, config, entity_id)
+        if speed and steps:
+            execution["params"]["fanSpeedPercent"] = _named_steps(steps)[speed] * 100 // steps
+    return translated
+
+
+def _with_named_fan_speeds(hass: HomeAssistant, config: MyDashGoogleConfig, states: dict[str, Any]) -> dict[str, Any]:
+    """Name the speed of every state that only has a percentage: Home Assistant sends one or the other."""
+    return {entity_id: _with_named_fan_speed(hass, config, entity_id, state) for entity_id, state in states.items()}
+
+
+def _with_named_fan_speed(hass: HomeAssistant, config: MyDashGoogleConfig, entity_id: str, state: Any) -> Any:
+    percentage = state.get("currentFanSpeedPercent") if isinstance(state, dict) else None
+    steps = _percent_fan_steps(hass, config, entity_id)
+    if percentage is None or steps is None:
+        return state
+    # The nearest step, since integrations round a step's percentage up or down.
+    step = round(percentage * steps / 100)
+    name = next((name for name, highest in _named_steps(steps).items() if step <= highest), PERCENT_FAN_SPEEDS[-1])
+    return {"currentFanSpeedSetting": name, **state}
+
+
+def _with_fan_speeds(hass: HomeAssistant, config: MyDashGoogleConfig, answer: dict[str, Any]) -> dict[str, Any]:
+    """Give fans set in percent their named speeds in every answer: the device list, the states and the commands."""
+    payload = answer.get("payload") if isinstance(answer, dict) else None
+    if not isinstance(payload, dict):
+        return answer
+    devices = payload.get("devices")
+    if isinstance(devices, dict):
+        payload["devices"] = _with_named_fan_speeds(hass, config, devices)
+    for device in devices if isinstance(devices, list) else []:
+        attributes = device.get("attributes") or {}
+        if attributes.get("supportsFanSpeedPercent"):
+            attributes["availableFanSpeeds"] = {"speeds": [_get_fan_speed(speed) for speed in PERCENT_FAN_SPEEDS], "ordered": True}
+    for command in payload.get("commands") or []:
+        if "states" in command:
+            # Home Assistant answers each device on its own when it reports states.
+            command["states"] = _with_named_fan_speed(hass, config, command["ids"][0], command["states"])
+    return answer
 
 
 def _with_refused(answer: dict[str, Any], refused: dict[str, dict]) -> dict[str, Any]:
