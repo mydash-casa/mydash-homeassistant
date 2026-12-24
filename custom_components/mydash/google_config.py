@@ -1,7 +1,7 @@
 """Google answers built by Home Assistant's own Google Assistant handler, the same one Home Assistant Cloud uses.
 
 Following homeassistant/components/cloud/google_config.py: a config object decides what Google may see, and
-async_handle_message does the rest. Google sees the same entities chosen for Alexa: there is one list.
+async_handle_message does the rest. Google sees the entities chosen for Alexa, one list for both, except scenes.
 """
 import copy
 import itertools
@@ -11,16 +11,17 @@ from types import SimpleNamespace
 from typing import Any
 
 from homeassistant.components.google_assistant import SOURCE_CLOUD
+from homeassistant.components.google_assistant.const import DOMAIN_TO_GOOGLE_TYPES, TYPE_SCENE
 from homeassistant.components.google_assistant.helpers import AbstractConfig
 from homeassistant.components.google_assistant.error import SmartHomeError
 from homeassistant.components.google_assistant.smart_home import async_handle_message
 from homeassistant.components.google_assistant.trait import FanSpeedTrait, OpenCloseTrait, _get_fan_speed, _verify_pin_challenge
-from homeassistant.core import Event, HomeAssistant, State, callback
+from homeassistant.core import Event, HomeAssistant, State, callback, split_entity_id
 from homeassistant.helpers import entity_registry as er
 
 
 class MyDashGoogleConfig(AbstractConfig):
-    """Google sees exactly the entities chosen in the integration's options."""
+    """Google sees the entities chosen in the integration's options, except what it calls a scene."""
 
     def __init__(self, hass: HomeAssistant, exposed: set[str], agent_user_id: str) -> None:
         super().__init__(hass)
@@ -94,7 +95,8 @@ class MyDashGoogleConfig(AbstractConfig):
 
     @callback
     def should_expose(self, entity_id: str) -> bool:
-        return entity_id in self._exposed
+        # Google certifies scenes only with videos of each one, so they stay out until they are certified.
+        return entity_id in self._exposed and DOMAIN_TO_GOOGLE_TYPES.get(split_entity_id(entity_id)[0]) != TYPE_SCENE
 
     def should_2fa(self, state: State) -> bool:
         # Home Assistant Cloud's default: opening locks, garage doors and alarms needs a PIN, and none is set.
